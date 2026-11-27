@@ -8,14 +8,15 @@ on causal CAMS/ERA5 timeline observations so train/serve distributions never mix
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
 from app.config import ROOT_DIR
-from app.data_providers.validator import IST
+from app.data_providers.validator import IST, parse_timestamp_ist
 from app.engines.naqi import compute_sub_index, naqi_category
 from app.ml.features import FEATURE_COLUMNS, build_forecast_features
 from app.schemas import HourlyForecastPoint, MLForecastSummary, WeatherSnapshot
@@ -76,43 +77,138 @@ def _load_outdoor_bundle(model_path: Path, city_id: str) -> Optional[Any]:
     return bundle
 
 
+def _valid_pm25(value: Optional[float]) -> Optional[float]:
+    """Return finite non-negative PM2.5 as float, or None if missing/invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0.0:
+        return None
+    return num
+
+
+def _parse_ist_timestamp(raw_ts: Optional[str]) -> Optional[datetime]:
+    """Normalize ISO timestamps (naive assumed IST, aware converted to IST)."""
+    dt = parse_timestamp_ist(raw_ts)
+    if dt is None:
+        return None
+    return dt.astimezone(IST).replace(second=0, microsecond=0)
+
+
 def _fallback_forecast(
     now_dt: datetime,
+    anchor_hour: datetime,
     current_pm25: Optional[float],
+    current_source_tier: Optional[str],
     weather: WeatherSnapshot,
-    future_points: List[HourlyForecastPoint],
+    future_points_with_ts: List[Tuple[datetime, HourlyForecastPoint]],
     reason: str,
 ) -> MLForecastSummary:
-    def _pick(offset_idx: int) -> Optional[float]:
-        if len(future_points) >= offset_idx:
-            cams_val = future_points[offset_idx - 1].pm25
-        elif future_points:
-            cams_val = future_points[-1].pm25
-        else:
-            cams_val = current_pm25
+    valid_current = _valid_pm25(current_pm25)
+    same_cams_regime = current_source_tier == "cams_model"
 
+    # Build deterministic timestamp-indexed map of valid future CAMS PM2.5 values
+    future_by_ts: Dict[datetime, float] = {}
+    duplicate_timestamps = 0
+    for dt_ist, point in future_points_with_ts:
+        if dt_ist in future_by_ts:
+            duplicate_timestamps += 1
+            continue
+        pm_valid = _valid_pm25(point.pm25)
+        if pm_valid is not None:
+            future_by_ts[dt_ist] = pm_valid
+
+    if duplicate_timestamps:
+        logger.warning(
+            "Duplicate future forecast timestamps encountered during fallback (%d duplicates ignored); anchor=%s",
+            duplicate_timestamps,
+            anchor_hour.isoformat(),
+        )
+
+    stagnation_factor = (
+        1.06
+        if weather.inversion_risk == "high"
+        else (0.94 if weather.inversion_risk == "low" else 1.0)
+    )
+    blending_applied = False
+    preds: Dict[int, Optional[float]] = {}
+    target_timestamps_ist: Dict[str, str] = {}
+    available_horizons: List[int] = []
+    unavailable_horizons: List[int] = []
+
+    for h in (1, 6, 24):
+        target_dt = anchor_hour + timedelta(hours=h)
+        target_timestamps_ist[f"{h}h"] = target_dt.isoformat(timespec="minutes")
+        cams_val = future_by_ts.get(target_dt)
         if cams_val is None:
-            return None
-        if current_pm25 is None:
-            return round(cams_val, 1)
+            preds[h] = None
+            unavailable_horizons.append(h)
+            continue
 
-        weight = {1: 0.72, 6: 0.40, 24: 0.15}.get(offset_idx, 0.25)
-        stagnation_factor = 1.06 if weather.inversion_risk == "high" else (0.94 if weather.inversion_risk == "low" else 1.0)
-        blended = (weight * current_pm25 + (1.0 - weight) * cams_val) * stagnation_factor
-        return round(max(2.0, blended), 1)
+        if same_cams_regime and valid_current is not None:
+            weight = {1: 0.72, 6: 0.40, 24: 0.15}[h]
+            raw_val = (weight * valid_current + (1.0 - weight) * cams_val) * stagnation_factor
+            blending_applied = True
+        else:
+            raw_val = cams_val
 
-    p1, p6, p24 = _pick(1), _pick(6), _pick(24)
+        if not math.isfinite(raw_val) or raw_val < 0.0:
+            preds[h] = None
+            unavailable_horizons.append(h)
+            continue
+
+        preds[h] = round(raw_val, 1)
+        available_horizons.append(h)
+
+    if current_source_tier == "cams_model":
+        if valid_current is not None and blending_applied:
+            provenance_note = " Anchored CAMS-to-CAMS grid trajectory."
+        else:
+            provenance_note = " Unblended Open-Meteo CAMS grid trajectory (current CAMS reading unavailable)."
+        data_provenance = "Open-Meteo CAMS + ERA5 Reanalysis"
+    elif current_source_tier == "ground_station":
+        provenance_note = (
+            " Unblended Open-Meteo CAMS grid trajectory "
+            "(physical ground-station PM2.5 is not blended with CAMS grid estimates)."
+        )
+        data_provenance = "Open-Meteo CAMS Grid Forecast (unblended with ground station)"
+    else:
+        provenance_note = (
+            " Unblended Open-Meteo CAMS grid trajectory "
+            "(current observation source provenance unavailable; no blending applied)."
+        )
+        data_provenance = "Open-Meteo CAMS Grid Forecast (source provenance unavailable)"
+
+    if unavailable_horizons:
+        missing_txt = ", ".join(f"+{h}h" for h in unavailable_horizons)
+        horizon_note = f" Unavailable horizon(s) due to missing/invalid target timestamp: {missing_txt}."
+    else:
+        horizon_note = ""
+
     return MLForecastSummary(
-        horizon_1h_pm25=p1,
-        horizon_6h_pm25=p6,
-        horizon_24h_pm25=p24,
-        horizon_1h_category=_pm25_band(p1),
-        horizon_6h_category=_pm25_band(p6),
-        horizon_24h_category=_pm25_band(p24),
+        horizon_1h_pm25=preds[1],
+        horizon_6h_pm25=preds[6],
+        horizon_24h_pm25=preds[24],
+        horizon_1h_category=_pm25_band(preds[1]),
+        horizon_6h_category=_pm25_band(preds[6]),
+        horizon_24h_category=_pm25_band(preds[24]),
         model_name="anchored_cams_meteorology_baseline",
-        forecast_timestamp_ist=now_dt.isoformat(timespec="minutes"),
-        data_provenance="Open-Meteo CAMS + ERA5 Reanalysis",
-        confidence_note=_FALLBACK_CONFIDENCE_NOTES[reason],
+        forecast_timestamp_ist=anchor_hour.isoformat(timespec="minutes"),
+        data_provenance=data_provenance,
+        validation_summary={
+            "mode": "fallback",
+            "fallback_reason": reason,
+            "current_source_tier": current_source_tier or "unknown",
+            "blending_applied": blending_applied,
+            "issuance_hour_ist": anchor_hour.isoformat(timespec="minutes"),
+            "target_timestamps_ist": target_timestamps_ist,
+            "available_horizons": available_horizons,
+            "unavailable_horizons": unavailable_horizons,
+        },
+        confidence_note=f"{_FALLBACK_CONFIDENCE_NOTES[reason]}{provenance_note}{horizon_note}",
     )
 
 
@@ -121,12 +217,33 @@ def predict_pm25_horizons(
     current_pm25: Optional[float],
     weather: WeatherSnapshot,
     hourly_points: List[HourlyForecastPoint],
+    current_source_tier: Optional[str] = None,
+    reference_time: Optional[datetime] = None,
 ) -> MLForecastSummary:
     """Predict +1h, +6h, and +24h PM2.5 using identical causal CAMS/ERA5 preprocessing."""
-    now_dt = datetime.now(IST)
-    now_str = now_dt.strftime("%Y-%m-%dT%H:00")
-    past_points = [p for p in hourly_points if p.timestamp_ist <= now_str and p.pm25 is not None]
-    future_points = [p for p in hourly_points if p.timestamp_ist > now_str and p.pm25 is not None]
+    if reference_time is not None:
+        now_dt = reference_time.replace(tzinfo=IST) if reference_time.tzinfo is None else reference_time.astimezone(IST)
+    else:
+        now_dt = datetime.now(IST)
+    anchor_hour = now_dt.replace(minute=0, second=0, microsecond=0)
+
+    parsed_points: List[Tuple[datetime, HourlyForecastPoint]] = []
+    for p in hourly_points:
+        dt_ist = _parse_ist_timestamp(p.timestamp_ist)
+        if dt_ist is not None:
+            parsed_points.append((dt_ist, p))
+    parsed_points.sort(key=lambda item: item[0])
+
+    past_points: List[HourlyForecastPoint] = []
+    past_seen: set[datetime] = set()
+    future_points_with_ts: List[Tuple[datetime, HourlyForecastPoint]] = []
+    for dt_ist, p in parsed_points:
+        if dt_ist <= anchor_hour:
+            if _valid_pm25(p.pm25) is not None and dt_ist not in past_seen:
+                past_seen.add(dt_ist)
+                past_points.append(p)
+        else:
+            future_points_with_ts.append((dt_ist, p))
 
     model_path = ARTIFACTS_DIR / "pm25_forecaster.joblib"
     path_key = str(model_path)
@@ -140,9 +257,11 @@ def predict_pm25_horizons(
             _MISSING_ARTIFACT_LOGGED_PATHS.add(path_key)
         return _fallback_forecast(
             now_dt=now_dt,
+            anchor_hour=anchor_hour,
             current_pm25=current_pm25,
+            current_source_tier=current_source_tier,
             weather=weather,
-            future_points=future_points,
+            future_points_with_ts=future_points_with_ts,
             reason="artifact_missing",
         )
 
@@ -153,13 +272,15 @@ def predict_pm25_horizons(
             "Outdoor PM2.5 ML fallback activated: city_id=%s reason=insufficient_history past_points=%d required_points=13 future_points=%d",
             city_id,
             len(past_points),
-            len(future_points),
+            len(future_points_with_ts),
         )
         return _fallback_forecast(
             now_dt=now_dt,
+            anchor_hour=anchor_hour,
             current_pm25=current_pm25,
+            current_source_tier=current_source_tier,
             weather=weather,
-            future_points=future_points,
+            future_points_with_ts=future_points_with_ts,
             reason="insufficient_history",
         )
 
@@ -167,9 +288,11 @@ def predict_pm25_horizons(
     if bundle is None:
         return _fallback_forecast(
             now_dt=now_dt,
+            anchor_hour=anchor_hour,
             current_pm25=current_pm25,
+            current_source_tier=current_source_tier,
             weather=weather,
-            future_points=future_points,
+            future_points_with_ts=future_points_with_ts,
             reason="artifact_load_failed",
         )
 
@@ -253,12 +376,14 @@ def predict_pm25_horizons(
             "Outdoor PM2.5 ML fallback activated: city_id=%s reason=inference_failed past_points=%d future_points=%d",
             city_id,
             len(past_points),
-            len(future_points),
+            len(future_points_with_ts),
         )
         return _fallback_forecast(
             now_dt=now_dt,
+            anchor_hour=anchor_hour,
             current_pm25=current_pm25,
+            current_source_tier=current_source_tier,
             weather=weather,
-            future_points=future_points,
+            future_points_with_ts=future_points_with_ts,
             reason="inference_failed",
         )

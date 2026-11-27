@@ -1,12 +1,14 @@
 """WAQI / AQICN supplementary ground-station & regional map-bounds client.
 
 WAQI reports US-EPA AQI sub-indices; PM2.5 and PM10 are converted to physical ug/m3
-concentrations using US-EPA piecewise linear inversion so downstream CPCB NAQI and
-exposure models remain in consistent physical units.
+concentrations using US-EPA piecewise linear inversion. Unverified gaseous IAQI
+sub-indices (NO2, SO2, O3, CO) are explicitly excluded rather than treated as raw
+physical concentrations.
 """
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -41,10 +43,16 @@ EPA_PM10_BREAKPOINTS = (
 )
 
 
-def _epa_aqi_to_conc(aqi_val: float, breakpoints: tuple) -> float:
+def _epa_aqi_to_conc(aqi_val: float, breakpoints: tuple) -> Optional[float]:
+    try:
+        num = float(aqi_val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
     for i_low, i_high, c_low, c_high in breakpoints:
-        if aqi_val <= i_high:
-            return round(((aqi_val - i_low) / max(1, i_high - i_low)) * (c_high - c_low) + c_low, 1)
+        if num <= i_high:
+            return round(((num - i_low) / max(1, i_high - i_low)) * (c_high - c_low) + c_low, 1)
     return breakpoints[-1][3]
 
 
@@ -68,16 +76,22 @@ async def fetch_waqi_station(
     data = payload.get("data") or {}
     iaqi = data.get("iaqi") or {}
     raw: Dict[str, Optional[float]] = {}
+    excluded_gases: List[str] = []
 
     if "pm25" in iaqi and iaqi["pm25"].get("v") is not None:
-        raw["pm25"] = _epa_aqi_to_conc(float(iaqi["pm25"]["v"]), EPA_PM25_BREAKPOINTS)
+        pm25_conc = _epa_aqi_to_conc(iaqi["pm25"]["v"], EPA_PM25_BREAKPOINTS)
+        if pm25_conc is not None:
+            raw["pm25"] = pm25_conc
     if "pm10" in iaqi and iaqi["pm10"].get("v") is not None:
-        raw["pm10"] = _epa_aqi_to_conc(float(iaqi["pm10"]["v"]), EPA_PM10_BREAKPOINTS)
-    for k in ("no2", "so2", "o3"):
-        if k in iaqi and iaqi[k].get("v") is not None:
-            raw[k] = float(iaqi[k]["v"])
-    if "co" in iaqi and iaqi["co"].get("v") is not None:
-        raw["co"] = round(float(iaqi["co"]["v"]) * 0.1, 2)
+        pm10_conc = _epa_aqi_to_conc(iaqi["pm10"]["v"], EPA_PM10_BREAKPOINTS)
+        if pm10_conc is not None:
+            raw["pm10"] = pm10_conc
+
+    # WAQI iaqi gaseous entries are index values (scale/averaging period unverified for CPCB NAQI).
+    # Exclude them instead of passing raw iaqi values or arbitrary multipliers downstream.
+    for k in ("no2", "so2", "o3", "co"):
+        if k in iaqi and isinstance(iaqi[k], dict) and iaqi[k].get("v") is not None:
+            excluded_gases.append(k.upper())
 
     if not raw:
         return None
@@ -95,7 +109,26 @@ async def fetch_waqi_station(
     dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat and s_lon) else None
 
     cleaned, flags = validate_pollutants(raw)
-    flags.append("WAQI PM2.5/PM10 concentrations converted from EPA sub-indices.")
+    flags.append("WAQI PM2.5/PM10 concentrations converted from US-EPA AQI sub-indices.")
+    if excluded_gases:
+        flags.append(
+            f"WAQI gaseous IAQI values excluded ({', '.join(excluded_gases)}): "
+            "units/averaging periods unverified for physical ug/m3 or mg/m3 conversion."
+        )
+    else:
+        flags.append("WAQI gaseous concentrations unavailable from verified physical measurements.")
+
+    waqi_reported_aqi = data.get("aqi")
+    if waqi_reported_aqi not in (None, "-", ""):
+        try:
+            waqi_aqi_num = float(waqi_reported_aqi)
+            if math.isfinite(waqi_aqi_num) and waqi_aqi_num >= 0:
+                flags.append(
+                    f"WAQI feed reported US-EPA overall AQI={int(round(waqi_aqi_num))} "
+                    "(distinct from CPCB NAQI, which requires >=3 verified physical pollutants)."
+                )
+        except (TypeError, ValueError):
+            pass
     station = StationMetadata(
         station_id=str(data.get("idx") or "waqi"),
         station_name=city_info.get("name") or "WAQI Nearest Station",
@@ -152,6 +185,8 @@ async def fetch_waqi_regional_bounds(
             freshness = FreshnessStatus.DELAYED
 
         pm25_est = _epa_aqi_to_conc(us_aqi, EPA_PM25_BREAKPOINTS)
+        if pm25_est is None:
+            continue
         cpcb_sub = compute_sub_index("pm25", pm25_est)
         dist = haversine_km(latitude, longitude, float(s_lat), float(s_lon))
 

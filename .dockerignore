@@ -1,0 +1,41 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+
+# Local virtual environments & Python caches
+.venv/
+venv/
+env/
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Tests and dev-only files (excluded from production images)
+backend/tests/
+backend/requirements-dev.txt
+
+# Local SQLite databases & raw/processed datasets
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite
+data/*.sqlite3
+data/raw/
+data/processed/
+
+# Frontend build & dependency caches
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# VCS, IDE & docs
+.git/
+.gitignore
+.vscode/
+.idea/
+*.log
+PROJECT_PLAN.md
+PROJECT_TECHNICAL_HANDOFF.md

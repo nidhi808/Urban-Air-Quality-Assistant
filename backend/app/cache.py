@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import logging
+import time
+from typing import Dict, Optional, Tuple
 
 from cachetools import TTLCache
 
 from app.config import get_settings
 
+logger = logging.getLogger(__name__)
+
 # L1 hot cache keeps repeated reads sub-millisecond without a network hop to Redis
 _L1_CACHE: TTLCache = TTLCache(maxsize=256, ttl=60)
-# L2 local fallback if REDIS_URL is absent or unreachable
-_L2_FALLBACK: TTLCache = TTLCache(maxsize=256, ttl=600)
+# L2 local fallback if REDIS_URL is absent or unreachable; per-entry expiry enforces caller ttl_seconds
+_L2_FALLBACK: TTLCache = TTLCache(maxsize=512, ttl=3600)
+_LOCAL_EXPIRY: Dict[str, Tuple[str, float]] = {}
 
 _REDIS_CLIENT = None
 _REDIS_FAILED = False
@@ -36,17 +41,31 @@ async def _get_redis():
                 max_connections=20,
             )
             await _REDIS_CLIENT.ping()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Redis connection unavailable (%s); using in-process fallback cache.", type(exc).__name__)
             _REDIS_CLIENT = None
             _REDIS_FAILED = True
             return None
     return _REDIS_CLIENT
 
 
+def _read_local_unexpired(key: str) -> Optional[str]:
+    entry = _LOCAL_EXPIRY.get(key)
+    if entry is not None:
+        val, expires_at = entry
+        if time.monotonic() < expires_at:
+            return val
+        _LOCAL_EXPIRY.pop(key, None)
+        _L1_CACHE.pop(key, None)
+        _L2_FALLBACK.pop(key, None)
+        return None
+    return None
+
+
 async def cache_get(key: str) -> Optional[str]:
-    l1_val = _L1_CACHE.get(key)
-    if l1_val is not None:
-        return l1_val
+    local_val = _read_local_unexpired(key)
+    if local_val is not None:
+        return local_val
 
     client = await _get_redis()
     if client is not None:
@@ -54,21 +73,46 @@ async def cache_get(key: str) -> Optional[str]:
             val = await client.get(key)
             if val is not None:
                 _L1_CACHE[key] = val
+                _LOCAL_EXPIRY[key] = (val, time.monotonic() + 60.0)
                 return val
-        except Exception:
-            pass
-    return _L2_FALLBACK.get(key)
+        except Exception as exc:
+            logger.warning("Redis cache_get failed (%s).", type(exc).__name__)
+    return None
 
 
 async def cache_set(key: str, value: str, ttl_seconds: int = 600) -> None:
+    if ttl_seconds <= 0:
+        await cache_delete(key)
+        return
+    expires_at = time.monotonic() + float(ttl_seconds)
+    if len(_LOCAL_EXPIRY) > 512:
+        now = time.monotonic()
+        expired = [k for k, (_, exp) in _LOCAL_EXPIRY.items() if now >= exp]
+        for k in expired:
+            _LOCAL_EXPIRY.pop(k, None)
+            _L1_CACHE.pop(k, None)
+            _L2_FALLBACK.pop(k, None)
+    _LOCAL_EXPIRY[key] = (value, expires_at)
     _L1_CACHE[key] = value
     _L2_FALLBACK[key] = value
     client = await _get_redis()
     if client is not None:
         try:
-            await client.set(key, value, ex=ttl_seconds)
-        except Exception:
-            pass
+            await client.set(key, value, ex=int(ttl_seconds))
+        except Exception as exc:
+            logger.warning("Redis cache_set failed (%s).", type(exc).__name__)
+
+
+async def cache_delete(key: str) -> None:
+    _LOCAL_EXPIRY.pop(key, None)
+    _L1_CACHE.pop(key, None)
+    _L2_FALLBACK.pop(key, None)
+    client = await _get_redis()
+    if client is not None:
+        try:
+            await client.delete(key)
+        except Exception as exc:
+            logger.warning("Redis cache_delete failed (%s).", type(exc).__name__)
 
 
 async def cache_status() -> str:

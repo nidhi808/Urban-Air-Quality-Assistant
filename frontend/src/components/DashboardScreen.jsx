@@ -31,6 +31,7 @@ import {
 import { api } from '../api';
 import { FreshnessBadge, NaqiBadge } from './AqiBadge';
 import AirQualityMap from './AirQualityMap';
+import { classifyForecastModel, formatHorizonDisplay } from '../utils/forecastIdentity';
 
 const CITY_CENTERS = {
   mumbai: [19.076, 72.8777],
@@ -134,6 +135,7 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
   const p = aq.pollutants || {};
   const w = aq.weather || {};
   const ml = aq.ml_forecast || {};
+  const forecastMeta = classifyForecastModel(ml, aq);
   const theme = getHeroTheme(aq.naqi_category);
 
   const scalePct = aq.naqi != null ? Math.min(98, Math.max(2, (aq.naqi / 500) * 100)) : 0;
@@ -581,11 +583,22 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
 
         <div className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 flex flex-col justify-between space-y-4 shadow-xl">
           <div>
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-sky-400" />
-              Trained ML Forecast (+1h / +6h / +24h)
-            </h3>
-            <p className="text-[11px] text-slate-400 mt-1">{ml.model_name}</p>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <TrendingUp className={`w-4 h-4 ${forecastMeta.kind === 'fallback' ? 'text-amber-400' : 'text-sky-400'}`} />
+                {forecastMeta.heading}
+              </h3>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full border shrink-0 ${
+                  forecastMeta.kind === 'xgboost'
+                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {forecastMeta.badge}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">{forecastMeta.modelLabel}</p>
           </div>
 
           <div className="grid grid-cols-3 gap-2.5">
@@ -593,19 +606,27 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
               { label: '+1 hr', val: ml.horizon_1h_pm25, cat: ml.horizon_1h_category },
               { label: '+6 hrs', val: ml.horizon_6h_pm25, cat: ml.horizon_6h_category },
               { label: '+24 hrs', val: ml.horizon_24h_pm25, cat: ml.horizon_24h_category },
-            ].map((h) => (
-              <div key={h.label} className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-center">
-                <div className="text-[11px] text-slate-400">{h.label}</div>
-                <div className="text-xl font-bold text-sky-300 mt-1">{h.val ?? '--'}</div>
-                <div className="text-[10px] text-slate-400 truncate">{h.cat || '--'}</div>
-              </div>
-            ))}
+            ].map((h) => {
+              const disp = formatHorizonDisplay(h.val, h.cat);
+              return (
+                <div key={h.label} className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-center">
+                  <div className="text-[11px] text-slate-400">{h.label}</div>
+                  <div className={`font-bold mt-1 ${disp.isAvailable ? 'text-xl text-sky-300' : 'text-xs text-amber-300 py-1'}`}>
+                    {disp.valueText}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">{disp.categoryText}</div>
+                </div>
+              );
+            })}
           </div>
 
-          <p className="text-[11px] text-slate-500">
-            {ml.confidence_note}
-            {ml.forecast_timestamp_ist ? ` · Forecast base: ${ml.forecast_timestamp_ist} IST` : ''}
-          </p>
+          <div className="space-y-1.5 text-[11px] text-slate-400">
+            <p>{ml.confidence_note || 'No forecast confidence note provided.'}</p>
+            <p className="text-slate-500">{forecastMeta.regimeNote}</p>
+            {ml.forecast_timestamp_ist && (
+              <p className="text-slate-500">Forecast base: {ml.forecast_timestamp_ist} IST</p>
+            )}
+          </div>
         </div>
       </div>
 
@@ -740,10 +761,10 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Cpu className="w-4 h-4 text-emerald-400" />
-              Verified Intelligence Architecture: Outdoor ML vs. Indoor Physics Estimator
+              Model Evaluation &amp; Indoor Physics Architecture
             </h3>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              v{mlMetrics?.outdoor_forecaster?.model_version || '2.0.0'} · Full Multi-Year &amp; LOCO Validated
+              v{mlMetrics?.outdoor_forecaster?.model_version || '2.0.0'} · Offline Historical Evaluation (CAMS/ERA5)
             </span>
           </div>
 
@@ -752,13 +773,20 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
               <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-3">
                 <div>
                   <div className="font-semibold text-sky-300">
-                    1. Outdoor PM2.5 Forecaster — ML Trained on Historical Observations
+                    1. Outdoor PM2.5 Forecaster — Offline Historical Evaluation (Not Live Request Status)
                   </div>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     {mlMetrics.outdoor_forecaster.total_rows?.toLocaleString()} hourly CAMS/ERA5 rows (
                     {mlMetrics.outdoor_forecaster.training_period?.start_timestamp?.slice(0, 10)} to{' '}
                     {mlMetrics.outdoor_forecaster.training_period?.end_timestamp?.slice(0, 10)}) across 7 cities ·{' '}
-                    Chronological 70/15/15 + 7-City LOCO validation.
+                    Chronological 70/15/15 Test vs. 7-City LOCO validation.
+                  </p>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    {mlMetrics?.outdoor_evaluation_context?.applies_to_live_requests ||
+                      'Describes historical offline evaluation only; check the forecast card above to verify whether XGBoost or CAMS fallback served the current location.'}
+                    {forecastMeta.kind === 'fallback'
+                      ? ' Note: Current live forecast above is using CAMS fallback, not these XGBoost evaluation scores.'
+                      : ''}
                   </p>
                 </div>
 

@@ -77,9 +77,41 @@ def test_exposure_and_impact_blank_until_logged():
 
 
 def test_route_scorer_orders_lower_exposure_first_when_requested():
-    routes = evaluate_routes(RouteOptionRequest(distance_km=10.0, mode="lower_exposure"), current_pm25=120.0)
-    assert len(routes) == 3
-    assert routes[0].relative_exposure_score <= routes[-1].relative_exposure_score
+    from app.schemas import ProvidedRouteInput, RoutePollutionSampleInput
+
+    req = RouteOptionRequest(
+        distance_km=10.0,
+        mode="lower_exposure",
+        candidate_routes=[
+            ProvidedRouteInput(
+                route_name="Arterial Highway",
+                transport_mode="petrol_car",
+                distance_km=10.0,
+                duration_minutes=30.0,
+                geometry_coordinates=[(19.07, 72.87), (19.12, 72.90)],
+                geometry_source="openrouteservice",
+                pollution_samples=[
+                    RoutePollutionSampleInput(pm25=160.0, duration_minutes=15.0, source="corridor_sensor", observation_type="measured"),
+                    RoutePollutionSampleInput(pm25=140.0, duration_minutes=15.0, source="corridor_sensor", observation_type="measured"),
+                ],
+            ),
+            ProvidedRouteInput(
+                route_name="Metro Rail Corridor",
+                transport_mode="metro",
+                distance_km=10.5,
+                duration_minutes=35.0,
+                geometry_coordinates=[(19.07, 72.87), (19.10, 72.88), (19.12, 72.90)],
+                geometry_source="openrouteservice",
+                pollution_samples=[
+                    RoutePollutionSampleInput(pm25=70.0, duration_minutes=35.0, source="corridor_sensor", observation_type="measured"),
+                ],
+            ),
+        ],
+    )
+    routes = evaluate_routes(req)
+    assert len(routes) == 2
+    assert routes[0].route_name == "Metro Rail Corridor"
+    assert routes[0].relative_exposure_score < routes[-1].relative_exposure_score
 
 
 def test_rag_retriever_returns_relevant_sources():

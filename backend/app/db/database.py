@@ -3,23 +3,68 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, Text, create_engine, event
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import ROOT_DIR, get_settings
-from app.schemas import ActionLogInput, CommunityReportInput, HouseholdProfile
+from app.schemas import (
+    EXPOSURE_ONLY_ACTION_IDS,
+    NO_IDLING_ACTION_ID,
+    SUPPORTED_ACTION_IDS,
+    TRANSPORT_ACTION_IDS,
+    VALID_IDLING_MODES,
+    VALID_TRANSPORT_MODES,
+    ActionLogInput,
+    CommunityReportInput,
+    HouseholdProfile,
+)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 Base = declarative_base()
+logger = logging.getLogger(__name__)
+IOT_PM25_MAX_UG_M3 = 2000.0
+
+
+class UserRow(Base):
+    __tablename__ = "users"
+    id = Column(String(64), primary_key=True)
+    email = Column(String(254), unique=True, index=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    display_name = Column(String(120), nullable=False, default="")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class SessionRow(Base):
+    __tablename__ = "sessions"
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    token_hash = Column(String(64), unique=True, index=True, nullable=False)
+    csrf_token = Column(String(128), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime, index=True, nullable=False)
+    revoked_at = Column(DateTime, nullable=True, default=None)
+
+
+class AuthRateLimitRow(Base):
+    __tablename__ = "auth_rate_limits"
+    bucket_key = Column(String(128), primary_key=True)
+    window_started_at = Column(DateTime, nullable=False)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    blocked_until = Column(DateTime, nullable=True, default=None)
 
 
 class ProfileRow(Base):
     __tablename__ = "household_profiles"
     profile_id = Column(String(64), primary_key=True)
+    owner_user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True)
     payload_json = Column(Text, nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(IST))
 
@@ -30,9 +75,10 @@ class ActionLogRow(Base):
     profile_id = Column(String(64), index=True, nullable=False)
     action_id = Column(String(64), nullable=False)
     occurrences = Column(Integer, default=1)
-    distance_km = Column(Float, default=10.0)
-    replaced_mode = Column(String(32), default="petrol_car")
-    chosen_mode = Column(String(32), default="metro")
+    distance_km = Column(Float, nullable=True, default=None)
+    replaced_mode = Column(String(32), nullable=True, default=None)
+    chosen_mode = Column(String(32), nullable=True, default=None)
+    duration_minutes = Column(Float, nullable=True, default=None)
     created_at = Column(DateTime, default=lambda: datetime.now(IST))
 
 
@@ -40,6 +86,7 @@ class CommunityReportRow(Base):
     __tablename__ = "community_reports"
     id = Column(Integer, primary_key=True, autoincrement=True)
     city_id = Column(String(32), index=True, nullable=False)
+    author_user_id = Column(String(64), index=True, nullable=True)
     neighborhood = Column(String(120), nullable=False)
     observation_type = Column(String(64), nullable=False)
     severity = Column(String(32), default="moderate")
@@ -93,6 +140,7 @@ def init_db() -> None:
         @event.listens_for(_ENGINE, "connect")
         def _set_sqlite_pragma(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA synchronous=NORMAL;")
             cursor.execute("PRAGMA busy_timeout=5000;")
@@ -106,6 +154,25 @@ def init_db() -> None:
         )
     _SessionLocal = sessionmaker(bind=_ENGINE, autocommit=False, autoflush=False)
     Base.metadata.create_all(bind=_ENGINE)
+    # Safe additive migrations for pre-existing databases
+    inspector = inspect(_ENGINE)
+    table_names = set(inspector.get_table_names())
+    if "household_profiles" in table_names:
+        prof_cols = {col["name"] for col in inspector.get_columns("household_profiles")}
+        if "owner_user_id" not in prof_cols:
+            with _ENGINE.begin() as conn:
+                conn.execute(text("ALTER TABLE household_profiles ADD COLUMN owner_user_id VARCHAR(64)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_household_profiles_owner_user_id ON household_profiles (owner_user_id)"))
+    if "community_reports" in table_names:
+        cols = {col["name"] for col in inspector.get_columns("community_reports")}
+        if "author_user_id" not in cols:
+            with _ENGINE.begin() as conn:
+                conn.execute(text("ALTER TABLE community_reports ADD COLUMN author_user_id VARCHAR(64)"))
+    if "action_logs" in table_names:
+        action_cols = {col["name"] for col in inspector.get_columns("action_logs")}
+        if "duration_minutes" not in action_cols:
+            with _ENGINE.begin() as conn:
+                conn.execute(text("ALTER TABLE action_logs ADD COLUMN duration_minutes FLOAT"))
 
 
 def _session():
@@ -113,21 +180,39 @@ def _session():
     return _SessionLocal()
 
 
-def save_profile(profile: HouseholdProfile) -> None:
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def save_profile(profile: HouseholdProfile, owner_user_id: Optional[str] = None) -> None:
     with _session() as db:
         row = db.get(ProfileRow, profile.profile_id)
         if row:
+            if owner_user_id is not None and row.owner_user_id != owner_user_id:
+                raise PermissionError("Cannot modify a profile owned by another user or unclaimed legacy record.")
             row.payload_json = profile.model_dump_json()
             row.updated_at = datetime.now(IST)
         else:
-            db.add(ProfileRow(profile_id=profile.profile_id, payload_json=profile.model_dump_json()))
+            db.add(
+                ProfileRow(
+                    profile_id=profile.profile_id,
+                    owner_user_id=owner_user_id,
+                    payload_json=profile.model_dump_json(),
+                )
+            )
         db.commit()
 
 
-def load_profile(profile_id: str) -> Optional[HouseholdProfile]:
+def load_profile(profile_id: str, owner_user_id: Optional[str] = None) -> Optional[HouseholdProfile]:
     with _session() as db:
         row = db.get(ProfileRow, profile_id)
         if not row:
+            return None
+        if owner_user_id is not None and row.owner_user_id != owner_user_id:
             return None
         return HouseholdProfile.model_validate_json(row.payload_json)
 
@@ -142,6 +227,7 @@ def add_action_log(entry: ActionLogInput) -> None:
                 distance_km=entry.distance_km,
                 replaced_mode=entry.replaced_mode,
                 chosen_mode=entry.chosen_mode,
+                duration_minutes=entry.duration_minutes,
             )
         )
         db.commit()
@@ -150,17 +236,37 @@ def add_action_log(entry: ActionLogInput) -> None:
 def list_action_logs(profile_id: str) -> List[ActionLogInput]:
     with _session() as db:
         rows = db.query(ActionLogRow).filter(ActionLogRow.profile_id == profile_id).all()
-        return [
-            ActionLogInput(
-                profile_id=r.profile_id,
-                action_id=r.action_id,
-                trips_or_occurrences=r.occurrences,
-                distance_km=r.distance_km,
-                replaced_mode=r.replaced_mode,
-                chosen_mode=r.chosen_mode,
+        items: List[ActionLogInput] = []
+        for r in rows:
+            if r.action_id not in SUPPORTED_ACTION_IDS:
+                continue
+            dist = r.distance_km if r.action_id in TRANSPORT_ACTION_IDS else None
+            rep = r.replaced_mode
+            cho = r.chosen_mode
+            if r.action_id in EXPOSURE_ONLY_ACTION_IDS:
+                rep = None
+                cho = None
+            elif r.action_id == NO_IDLING_ACTION_ID:
+                cho = None
+                if rep not in VALID_IDLING_MODES:
+                    rep = None
+            else:
+                if rep not in VALID_TRANSPORT_MODES:
+                    rep = None
+                if cho not in VALID_TRANSPORT_MODES:
+                    cho = None
+            items.append(
+                ActionLogInput(
+                    profile_id=r.profile_id,
+                    action_id=r.action_id,
+                    trips_or_occurrences=max(1, int(r.occurrences or 1)),
+                    distance_km=dist,
+                    replaced_mode=rep,
+                    chosen_mode=cho,
+                    duration_minutes=getattr(r, "duration_minutes", None),
+                )
             )
-            for r in rows
-        ]
+        return items
 
 
 def clear_action_logs(profile_id: str) -> None:
@@ -169,10 +275,11 @@ def clear_action_logs(profile_id: str) -> None:
         db.commit()
 
 
-def add_community_report(report: CommunityReportInput) -> dict:
+def add_community_report(report: CommunityReportInput, author_user_id: Optional[str] = None) -> dict:
     with _session() as db:
         row = CommunityReportRow(
             city_id=report.city_id.lower(),
+            author_user_id=author_user_id,
             neighborhood=report.neighborhood,
             observation_type=report.observation_type,
             severity=report.severity,
@@ -188,6 +295,7 @@ def add_community_report(report: CommunityReportInput) -> dict:
             "observation_type": row.observation_type,
             "severity": row.severity,
             "note": row.note,
+            "author_verified": bool(row.author_user_id),
             "source_badge": "Community Observation (Unverified Crowdsourced)",
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
@@ -210,6 +318,7 @@ def list_community_reports(city_id: str) -> List[Dict]:
                 "observation_type": r.observation_type,
                 "severity": r.severity,
                 "note": r.note,
+                "author_verified": bool(r.author_user_id),
                 "source_badge": "Community Observation (Unverified Crowdsourced)",
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
@@ -218,6 +327,8 @@ def list_community_reports(city_id: str) -> List[Dict]:
 
 
 def save_iot_reading(profile_id: str, pm25: float, co2_ppm: Optional[float] = None, temp_c: Optional[float] = None, rh: Optional[float] = None) -> None:
+    if not math.isfinite(pm25) or pm25 < 0.0 or pm25 > IOT_PM25_MAX_UG_M3:
+        raise ValueError("Invalid indoor PM2.5 reading.")
     with _session() as db:
         db.add(IoTIndoorRow(profile_id=profile_id, pm25=pm25, co2_ppm=co2_ppm, temperature_c=temp_c, humidity_pct=rh))
         db.commit()
@@ -231,7 +342,17 @@ def get_latest_iot_pm25(profile_id: str) -> Optional[float]:
             .order_by(IoTIndoorRow.id.desc())
             .first()
         )
-        return row.pm25 if row else None
+        if not row or row.pm25 is None:
+            return None
+        try:
+            val = float(row.pm25)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring non-numeric stored IoT PM2.5 reading id=%s for profile_id=%s", row.id, profile_id)
+            return None
+        if not math.isfinite(val) or val < 0.0 or val > IOT_PM25_MAX_UG_M3:
+            logger.warning("Ignoring invalid stored IoT PM2.5 reading id=%s for profile_id=%s", row.id, profile_id)
+            return None
+        return val
 
 
 def save_station_observations(rows_data: List[Dict]) -> None:

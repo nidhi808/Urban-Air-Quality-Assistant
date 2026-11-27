@@ -1,7 +1,38 @@
 import React from 'react';
-import { BarChart3, RotateCcw } from 'lucide-react';
+import { BarChart3, Lock, LogIn, RotateCcw } from 'lucide-react';
 
-export default function ImpactScreen({ impact, onResetImpact }) {
+export default function ImpactScreen({ impact, onResetImpact, user, onOpenAuth }) {
+  if (!user) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center space-y-4">
+        <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-bold text-white">Sign In Required for Personal Impact History</h2>
+        <p className="text-sm text-slate-400 max-w-md mx-auto">
+          Action logs and personal impact summaries are private to each authenticated user account.
+        </p>
+        <div className="flex justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onOpenAuth?.('login')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenAuth?.('register')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-700 cursor-pointer"
+          >
+            Create Account
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!impact) return null;
 
   const cards = [
@@ -24,7 +55,10 @@ export default function ImpactScreen({ impact, onResetImpact }) {
         impact.has_sufficient_data && impact.high_pollution_hours_avoided != null
           ? `${impact.high_pollution_hours_avoided} h`
           : '--',
-      sub: 'Time-weighted outdoor/indoor protection',
+      sub:
+        impact.has_sufficient_data && impact.high_pollution_hours_avoided == null
+          ? 'Unavailable (enter duration minutes when logging)'
+          : 'User-logged outdoor/indoor protection duration',
     },
     {
       label: 'Est. CO2e Avoided',
@@ -32,7 +66,10 @@ export default function ImpactScreen({ impact, onResetImpact }) {
         impact.has_sufficient_data && impact.co2e_avoided_kg != null
           ? `${impact.co2e_avoided_kg} kg`
           : '--',
-      sub: 'ARAI / CEA / IPCC emission factors',
+      sub:
+        impact.has_sufficient_data && impact.co2e_avoided_kg == null
+          ? 'Not applicable or awaiting transport/idling inputs'
+          : 'ARAI / CEA / IPCC emission factors',
     },
   ];
 

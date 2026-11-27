@@ -1,39 +1,193 @@
-"""ML-grounded AI Clean Air Assistant (non-blocking Gemini API + cached responses).
+"""Evidence-grounded AI Clean Air Assistant (non-blocking Gemini API + user-isolated caching).
 
-Never lets the LLM invent pollution measurements, AQI values, or emission numbers.
-All quantitative outputs come from trained ML models and deterministic Python engines.
+Separates verified retrieved evidence from natural-language explanation, validates LLM
+responses against retrieved citations and live provenance, enforces short-TTL per-user
+cache isolation, and provides a deterministic grounded fallback when Gemini is
+unavailable, times out, hits rate limits, or produces unsupported claims.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import List
+import json
+import logging
+import re
+from typing import Dict, List, Optional, Tuple
 
 from app.cache import cache_get, cache_set
 from app.config import get_settings
-from app.rag.retriever import get_retriever
+from app.rag.retriever import get_retriever, normalize_rag_text
 from app.schemas import (
     AirQualityOverview,
     ChatResponse,
     CitationItem,
     CleanAirActionPlan,
+    FreshnessStatus,
     HouseholdProfile,
+    MLForecastSummary,
 )
+
+logger = logging.getLogger(__name__)
+
+PROMPT_TEMPLATE_VERSION = "wp10-v1"
+CHAT_CACHE_TTL_SECONDS = 90
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 12.0
 
 
 def _format_citations(docs: List[dict]) -> List[CitationItem]:
-    return [
-        CitationItem(
-            document_id=d["document_id"],
-            title=d["title"],
-            source=d["source"],
-            year=int(d["year"]),
-            evidence_level=d["evidence_level"],
-            excerpt=d["content"][:240].strip() + "...",
+    items: List[CitationItem] = []
+    for d in docs:
+        content = str(d.get("content") or "")
+        excerpt = d.get("excerpt") or (content[:240].strip() + ("..." if len(content) > 240 else ""))
+        items.append(
+            CitationItem(
+                document_id=str(d["document_id"]),
+                title=str(d["title"]),
+                source=str(d["source"]),
+                year=d.get("year"),
+                publication_date=d.get("publication_date"),
+                url=d.get("url"),
+                document_type=d.get("document_type"),
+                evidence_level=str(d.get("evidence_level") or "Reference"),
+                relevance_score=d.get("relevance_score"),
+                excerpt=excerpt,
+            )
         )
-        for d in docs
-    ]
+    return items
+
+
+def _format_horizon_value(val: Optional[float], category: Optional[str]) -> str:
+    if val is None:
+        return "Unavailable"
+    cat_txt = category or "Unavailable"
+    return f"{val} ug/m3 ({cat_txt})"
+
+
+def _describe_forecast_identity(aq: AirQualityOverview) -> Dict[str, object]:
+    """Inspect runtime ml_forecast metadata and classify active model vs fallback without inventing claims."""
+    ml: Optional[MLForecastSummary] = getattr(aq, "ml_forecast", None)
+    raw_name = (ml.model_name.strip() if ml and ml.model_name else "")
+    lower_name = raw_name.lower()
+
+    is_fallback = (
+        raw_name == "anchored_cams_meteorology_baseline"
+        or "baseline" in lower_name
+        or "fallback" in lower_name
+    )
+    is_xgboost = bool(raw_name) and not is_fallback and "xgboost" in lower_name
+
+    if ml is None or not raw_name:
+        kind = "unknown"
+        source_label = "Forecast source not available"
+    elif is_xgboost:
+        kind = "xgboost"
+        source_label = f"XGBoost ML forecast ({raw_name})"
+    elif is_fallback:
+        kind = "fallback"
+        source_label = f"CAMS-based fallback forecast ({raw_name}; NOT a trained ML prediction)"
+    else:
+        kind = "unknown"
+        source_label = f"Unrecognized forecast source ({raw_name})"
+
+    vs = (ml.validation_summary or {}) if ml else {}
+    unavailable_horizons: List[int] = []
+    if ml is None:
+        unavailable_horizons = [1, 6, 24]
+    else:
+        for h, attr in ((1, "horizon_1h_pm25"), (6, "horizon_6h_pm25"), (24, "horizon_24h_pm25")):
+            if getattr(ml, attr, None) is None:
+                unavailable_horizons.append(h)
+
+    h1_txt = _format_horizon_value(ml.horizon_1h_pm25, ml.horizon_1h_category) if ml else "Unavailable"
+    h6_txt = _format_horizon_value(ml.horizon_6h_pm25, ml.horizon_6h_category) if ml else "Unavailable"
+    h24_txt = _format_horizon_value(ml.horizon_24h_pm25, ml.horizon_24h_category) if ml else "Unavailable"
+
+    if aq.pollutants.pm25 is None and not aq.is_ground_measured:
+        regime_note = (
+            "Outdoor PM2.5 observations and modelled CAMS background estimates are currently unavailable."
+        )
+    elif aq.is_ground_measured:
+        regime_note = (
+            "Current outdoor reading comes from a physical monitoring station, whereas the forecast trajectory "
+            "uses Open-Meteo CAMS atmospheric model data (not calibrated to physical CPCB station spikes)."
+        )
+    else:
+        regime_note = (
+            "Current outdoor reading and forecast trajectory are both based on modelled Open-Meteo CAMS data "
+            "(no fresh physical ground-station reading nearby; not physical station telemetry)."
+        )
+
+    if kind == "fallback" and ml and ml.confidence_note:
+        provenance_detail = ml.confidence_note
+    elif kind == "xgboost":
+        provenance_detail = (
+            "Generated by the trained XGBoost model on causal CAMS/ERA5 features; offline test metrics "
+            "reflect historical reanalysis evaluation, not a guarantee of real-time local error."
+        )
+    elif kind == "fallback":
+        provenance_detail = "Generated by CAMS heuristic fallback trajectory (not a trained ML model)."
+    else:
+        provenance_detail = "Forecast source metadata is unavailable."
+
+    missing_note = (
+        f" Missing/unavailable horizon(s): {', '.join(f'+{h}h' for h in unavailable_horizons)}."
+        if unavailable_horizons
+        else ""
+    )
+
+    return {
+        "kind": kind,
+        "model_name": raw_name or "unavailable",
+        "source_label": source_label,
+        "h1_txt": h1_txt,
+        "h6_txt": h6_txt,
+        "h24_txt": h24_txt,
+        "unavailable_horizons": unavailable_horizons,
+        "regime_note": regime_note,
+        "provenance_detail": provenance_detail,
+        "missing_note": missing_note,
+        "blending_applied": vs.get("blending_applied"),
+    }
+
+
+def _collect_limitations(
+    aq: AirQualityOverview,
+    plan: CleanAirActionPlan,
+    fc: Dict[str, object],
+    retrieval_status: str,
+    question_lower: str,
+    extra_notes: Optional[List[str]] = None,
+) -> List[str]:
+    lims: List[str] = []
+    if aq.freshness == FreshnessStatus.UNAVAILABLE or aq.pollutants.pm25 is None:
+        lims.append("Live outdoor PM2.5 telemetry is currently unavailable; missing values are not filled with defaults.")
+    elif aq.freshness == FreshnessStatus.DELAYED:
+        lims.append("Ground-station measurement is delayed; verify freshness timestamp before strenuous outdoor exertion.")
+    if not aq.is_ground_measured:
+        lims.append("Outdoor figures rely on Open-Meteo CAMS modelled data rather than a physical ground station.")
+    if fc["unavailable_horizons"]:
+        lims.append(
+            f"Forecast horizon(s) unavailable: {', '.join(f'+{h}h' for h in fc['unavailable_horizons'])}."
+        )
+    if not plan.indoor_assessment.is_sensor_measured:
+        lims.append("Indoor PM2.5 is a physics-based single-zone ODE scenario estimate, not a physical indoor sensor measurement.")
+    if any(w in question_lower for w in ("commute", "route", "metro", "bus", "car", "travel")):
+        lims.append(
+            "Road-network route geometry and corridor-level PM2.5 sampling are unavailable in chat; "
+            "no route-specific street pollution ranking or exposure percentage is claimed."
+        )
+    if retrieval_status == "empty_query":
+        lims.append("Question was empty or too short; enter a specific air-quality, indoor, commute, or health query.")
+    elif retrieval_status == "insufficient_evidence":
+        lims.append(
+            "No reference document in the curated knowledge base met the retrieval relevance threshold for this query."
+        )
+    if extra_notes:
+        for n in extra_notes:
+            if n not in lims:
+                lims.append(n)
+    return lims
 
 
 def _deterministic_grounded_reply(
@@ -42,23 +196,45 @@ def _deterministic_grounded_reply(
     plan: CleanAirActionPlan,
     profile: HouseholdProfile,
     docs: List[dict],
+    retrieval_status: str,
+    limitations: List[str],
 ) -> str:
-    pm25_txt = f"{aq.pollutants.pm25:.1f} ug/m3" if aq.pollutants.pm25 is not None else "unavailable"
+    if retrieval_status == "empty_query":
+        return (
+            "Please ask a specific question about outdoor air quality, indoor cooking/filtration, "
+            "mask/exercise precautions, or household clean-air steps so I can retrieve relevant scientific references."
+        )
+
+    pm25_txt = f"{aq.pollutants.pm25:.1f} ug/m3" if aq.pollutants.pm25 is not None else "Unavailable"
     aqi_txt = f"{aq.naqi} ({aq.naqi_category})" if aq.naqi is not None else f"Unavailable ({aq.naqi_validity_note})"
     indoor = plan.indoor_assessment
-    ml = aq.ml_forecast
+    fc = _describe_forecast_identity(aq)
+    wind_txt = f"{aq.weather.wind_speed_kmh} km/h" if aq.weather.wind_speed_kmh is not None else "Unavailable"
 
-    q_lower = question.lower()
+    q_lower = normalize_rag_text(question)
     lines = [
-        f"**Current Local Situation ({aq.city_name}):** Station *{aq.station.station_name}* reports PM2.5 = **{pm25_txt}**, "
-        f"CPCB NAQI = **{aqi_txt}** (status: `{aq.freshness.value}`, wind: {aq.weather.wind_speed_kmh or '--'} km/h, inversion risk: {aq.weather.inversion_risk}).",
-        f"**ML Forecast ({ml.model_name}):** +1h = **{ml.horizon_1h_pm25} ug/m3** ({ml.horizon_1h_category}), "
-        f"+6h = **{ml.horizon_6h_pm25} ug/m3** ({ml.horizon_6h_category}), +24h = **{ml.horizon_24h_pm25} ug/m3** ({ml.horizon_24h_category}).",
+        f"**Current Local Situation ({aq.city_name}):** Source *{aq.station.station_name}* "
+        f"({'physical monitoring station' if aq.is_ground_measured else 'modelled CAMS atmospheric grid'}) "
+        f"reports PM2.5 = **{pm25_txt}**, CPCB NAQI = **{aqi_txt}** "
+        f"(freshness: `{aq.freshness.value}`, wind: {wind_txt}, inversion risk: {aq.weather.inversion_risk}).",
+        f"**Outdoor Forecast — {fc['source_label']}:** +1h = **{fc['h1_txt']}**, "
+        f"+6h = **{fc['h6_txt']}**, +24h = **{fc['h24_txt']}**. "
+        f"{fc['provenance_detail']} {fc['regime_note']}{fc['missing_note']}",
     ]
 
-    if any(w in q_lower for w in ("window", "open", "indoor", "room", "purifier", "cook", "incense")):
+    if retrieval_status == "insufficient_evidence":
         lines.append(
-            f"**Indoor ML Estimate:** **{indoor.estimated_indoor_pm25} ug/m3** ({indoor.indoor_risk_category}; {indoor.sensor_note}) "
+            "**Knowledge Base Limitation:** No verified guideline document in the local knowledge base matched this query "
+            "above the relevance threshold, so no external policy or clinical claim is cited."
+        )
+    elif any(w in q_lower for w in ("window", "open", "indoor", "room", "purifier", "cook", "incense")):
+        indoor_prefix = (
+            "Measured Indoor Sensor"
+            if indoor.is_sensor_measured
+            else "Physics-Modelled Indoor ODE Estimate (not a physical sensor reading)"
+        )
+        lines.append(
+            f"**{indoor_prefix}:** **{indoor.estimated_indoor_pm25} ug/m3** ({indoor.indoor_risk_category}; {indoor.sensor_note}) "
             f"{indoor.window_guidance}"
         )
         lines.append(f"**Cleanest Ventilation Window(s):** {', '.join(indoor.best_ventilation_windows)}.")
@@ -71,16 +247,140 @@ def _deterministic_grounded_reply(
         lines.append(f"**Activity & Health Guidance:** {member_notes}")
     elif any(w in q_lower for w in ("commute", "route", "metro", "bus", "car", "travel")):
         lines.append(
-            "**Commute & Exposure Guidance:** Shorter road routes along congested arterials carry ~25–30% higher roadside PM2.5/NO2. "
-            "Where feasible, enclosed Metro/rail or off-peak secondary corridors lower both personal exposure and per-km CO2e."
+            "**Route & Commute Guidance:** Live road-network route geometry and corridor-level PM2.5 exposure scoring are currently unavailable, "
+            "so no quantified route exposure delta is claimed here. Reducing time on congested corridors or choosing enclosed transit/masks "
+            "are general qualitative precautions rather than measured corridor calculations."
         )
     else:
         top_acts = "; ".join(f"{a.title} ({a.budget_tier.value})" for a in plan.top_priority_actions[:3])
         lines.append(f"**Priority Clean Air Actions ({profile.budget_tier.value} budget):** {top_acts}.")
 
-    cite_tags = ", ".join(f"[{d['source']} ({d['year']})]" for d in docs)
-    lines.append(f"**Scientific References:** {cite_tags}.")
+    if docs:
+        cite_tags = ", ".join(
+            f"[{d['source']} ({d['year']})]" if d.get("year") else f"[{d['source']}]"
+            for d in docs
+        )
+        lines.append(f"**Retrieved References:** {cite_tags}.")
+    else:
+        lines.append("**Retrieved References:** None met the relevance threshold for this query.")
+
+    if limitations:
+        lines.append("**Limitations:** " + " ".join(limitations))
+
     return "\n\n".join(lines)
+
+
+def _validate_llm_response(
+    text: str,
+    docs: List[dict],
+    fc: Dict[str, object],
+    indoor_is_measured: bool,
+) -> Tuple[bool, str]:
+    """Verify generated LLM prose respects retrieved citations, URLs, and authoritative telemetry."""
+    if not text or len(text.strip()) < 15:
+        return False, "empty_or_too_short"
+
+    cleaned = text.strip()
+    lower = cleaned.lower()
+
+    # Reject raw malformed JSON/HTML error dumps disguised as answers
+    if cleaned.startswith("{") and ("error" in lower or "traceback" in lower):
+        return False, "malformed_payload"
+
+    # Reject fabricated URLs not present in retrieved docs
+    allowed_urls = {str(d["url"]).strip() for d in docs if d.get("url")}
+    found_urls = re.findall(r"https?://[^\s\)\]>\"']+", cleaned)
+    for u in found_urls:
+        if u not in allowed_urls:
+            return False, "unsupported_url"
+
+    # Reject claims of trained ML forecast when fallback or unknown is active
+    if fc["kind"] != "xgboost":
+        if re.search(r"\b(trained ml forecast|generated by xgboost|xgboost predicted|ml model predicted)\b", lower):
+            return False, "contradicts_forecast_provenance"
+
+    # Reject claiming ODE model output is an actual physical indoor sensor measurement
+    if not indoor_is_measured:
+        if re.search(r"\b(your indoor sensor measured|measured by your indoor monitor)\b", lower):
+            return False, "contradicts_indoor_provenance"
+
+    # Validate bracketed citations against retrieved documents
+    allowed_tokens: set[str] = set()
+    for d in docs:
+        allowed_tokens.add(str(d["document_id"]).lower())
+        src = str(d.get("source") or "").lower()
+        for tok in re.findall(r"[a-z0-9]{3,}", src):
+            allowed_tokens.add(tok)
+        if d.get("year"):
+            allowed_tokens.add(str(d["year"]))
+
+    bracketed = re.findall(r"\[([^\[\]]{2,80})\]", cleaned)
+    # Inspect reference-like brackets containing year or authority keywords
+    for br in bracketed:
+        br_l = br.lower().strip()
+        if re.search(r"\b(19|20)\d{2}\b", br_l) or any(
+            org in br_l for org in ("who", "cpcb", "epa", "moefcc", "nasa", "icmr", "ceew", "ipcc", "arai", "cea", "lancet")
+        ):
+            if not docs:
+                return False, "unsupported_citation_no_docs"
+            br_toks = set(re.findall(r"[a-z0-9]{3,}", br_l))
+            if not (br_toks & allowed_tokens):
+                return False, "unsupported_citation"
+
+    return True, "ok"
+
+
+def _build_cache_key(
+    question: str,
+    authenticated_user_id: Optional[str],
+    aq: AirQualityOverview,
+    plan: CleanAirActionPlan,
+    profile: HouseholdProfile,
+    fc: Dict[str, object],
+    index_version: str,
+    response_mode: str,
+) -> str:
+    ml = getattr(aq, "ml_forecast", None)
+    indoor = plan.indoor_assessment
+    key_material = {
+        "user_scope": authenticated_user_id or "anonymous",
+        "q": normalize_rag_text(question),
+        "idx": index_version,
+        "tpl": PROMPT_TEMPLATE_VERSION,
+        "mode": response_mode,
+        "aq": {
+            "city": aq.city_id,
+            "tier": aq.source_tier.value,
+            "fresh": aq.freshness.value,
+            "ground": aq.is_ground_measured,
+            "last_ts": aq.last_measured_ist,
+            "pm25": aq.pollutants.pm25,
+            "naqi": aq.naqi,
+            "model": fc["model_name"],
+            "h1": ml.horizon_1h_pm25 if ml else None,
+            "h6": ml.horizon_6h_pm25 if ml else None,
+            "h24": ml.horizon_24h_pm25 if ml else None,
+        },
+        "indoor": {
+            "measured": indoor.is_sensor_measured,
+            "measured_val": indoor.measured_indoor_pm25_ug_m3,
+            "est": indoor.estimated_indoor_pm25,
+            "pred": indoor.predicted_indoor_pm25_ug_m3,
+        },
+        "profile": {
+            "size": profile.household_size,
+            "fuel": profile.cooking_fuel,
+            "exhaust": profile.has_kitchen_exhaust,
+            "incense": profile.burns_incense_or_coils,
+            "purifier": profile.has_air_purifier,
+            "cadr": profile.purifier_cadr_m3h,
+            "road": profile.road_proximity,
+            "win": profile.window_type,
+            "budget": profile.budget_tier.value,
+        },
+    }
+    digest = hashlib.sha256(json.dumps(key_material, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+    return f"aq:chat:{PROMPT_TEMPLATE_VERSION}:{digest}"
 
 
 def _call_gemini_sync(api_key: str, model_name: str, prompt: str) -> str:
@@ -88,7 +388,7 @@ def _call_gemini_sync(api_key: str, model_name: str, prompt: str) -> str:
 
     client = genai.Client(api_key=api_key)
     response = client.models.generate_content(model=model_name, contents=prompt)
-    return (response.text or "").strip()
+    return (getattr(response, "text", None) or "").strip()
 
 
 async def answer_clean_air_question(
@@ -96,41 +396,90 @@ async def answer_clean_air_question(
     aq: AirQualityOverview,
     plan: CleanAirActionPlan,
     profile: HouseholdProfile,
+    authenticated_user_id: Optional[str] = None,
 ) -> ChatResponse:
-    q_hash = hashlib.sha256(
-        f"{aq.city_id}|{aq.naqi}|{profile.budget_tier.value}|{profile.has_air_purifier}|{question.strip().lower()}".encode()
-    ).hexdigest()[:16]
-    cache_key = f"aq:chat:{q_hash}"
-    cached = await cache_get(cache_key)
-    if cached:
-        return ChatResponse.model_validate_json(cached)
-
     retriever = get_retriever()
-    retrieved_docs = retriever.search(question, top_k=3)
-    citations = _format_citations(retrieved_docs)
+    retrieval = retriever.retrieve(question, top_k=3)
+    retrieval_status = str(retrieval["retrieval_status"])
+    retrieved_docs: List[dict] = list(retrieval["docs"])  # type: ignore[arg-type]
+    index_version = str(retrieval["index_version"])
+
+    fc = _describe_forecast_identity(aq)
+    settings = get_settings()
+    response_mode = "llm" if (settings.gemini_api_key and retrieval_status == "matched") else "deterministic"
+
+    # Never serve cached responses when live/model state is marked UNAVAILABLE or query is empty
+    cacheable = aq.freshness != FreshnessStatus.UNAVAILABLE and retrieval_status != "empty_query"
+    cache_key = _build_cache_key(
+        question=question,
+        authenticated_user_id=authenticated_user_id,
+        aq=aq,
+        plan=plan,
+        profile=profile,
+        fc=fc,
+        index_version=index_version,
+        response_mode=response_mode,
+    )
+
+    if cacheable:
+        cached = await cache_get(cache_key)
+        if cached:
+            try:
+                hit_res = ChatResponse.model_validate_json(cached)
+                logger.info("Assistant cache hit (mode=%s, status=%s).", response_mode, retrieval_status)
+                return hit_res.model_copy(update={"cache_status": "hit"})
+            except Exception as exc:
+                logger.warning("Corrupt cached assistant entry discarded (%s).", type(exc).__name__)
+
+    citations = _format_citations(retrieved_docs) if retrieval_status == "matched" else []
+    q_lower = normalize_rag_text(question)
 
     situation_summary = (
-        f"{aq.city_name} | Station: {aq.station.station_name} | "
+        f"{aq.city_name} | Source: {aq.station.station_name} | "
         f"NAQI: {aq.naqi if aq.naqi is not None else 'Unavailable'} ({aq.naqi_category}) | "
-        f"PM2.5: {aq.pollutants.pm25 if aq.pollutants.pm25 is not None else 'N/A'} ug/m3 | "
-        f"Freshness: {aq.freshness.value}"
+        f"PM2.5: {aq.pollutants.pm25 if aq.pollutants.pm25 is not None else 'Unavailable'} ug/m3 | "
+        f"Freshness: {aq.freshness.value} | Forecast: {fc['source_label']}"
     )
 
-    confidence = (
-        "High (Verified ground station + trained ML models + WHO/CPCB guidelines)"
-        if aq.is_ground_measured and aq.freshness.value == "live"
-        else "Moderate (Model-estimated/delayed air data + trained ML forecasts)"
-    )
+    if retrieval_status != "matched":
+        if fc["kind"] == "fallback":
+            confidence = "Limited (CAMS fallback forecast — trained ML inactive; insufficient matching reference documents)"
+        elif fc["kind"] == "xgboost":
+            confidence = "Limited (Active XGBoost forecast; insufficient matching reference documents in knowledge base)"
+        else:
+            confidence = "Limited (Insufficient matching reference documents in curated knowledge base)"
+    elif fc["kind"] == "xgboost":
+        confidence = (
+            "High (Verified ground station + active XGBoost CAMS forecast + WHO/CPCB guidelines)"
+            if aq.is_ground_measured and aq.freshness == FreshnessStatus.LIVE
+            else "Moderate (Model-estimated/delayed air data + active XGBoost CAMS forecast)"
+        )
+    elif fc["kind"] == "fallback":
+        confidence = (
+            "Moderate (Verified ground station + CAMS fallback forecast — trained ML inactive)"
+            if aq.is_ground_measured and aq.freshness == FreshnessStatus.LIVE
+            else "Limited (Model-estimated/delayed air data + CAMS fallback forecast — trained ML inactive)"
+        )
+    else:
+        confidence = (
+            "Moderate (Verified ground station; outdoor forecast source not available)"
+            if aq.is_ground_measured and aq.freshness == FreshnessStatus.LIVE
+            else "Limited (Model-estimated/delayed air data; outdoor forecast source not available)"
+        )
+
     disclaimer = (
-        "ML-grounded decision support using WHO/CPCB/peer-reviewed guidelines. "
-        "Not medical advice; indoor PM2.5 and exposure figures are model estimates unless an indoor sensor is connected."
+        "Evidence-grounded decision support separating retrieved scientific references from live observations and modelled projections. "
+        "Not medical advice; indoor PM2.5 is a deterministic mass-balance ODE estimate unless a physical indoor sensor is connected, "
+        "and outdoor forecast provenance follows the active source reported above."
     )
 
-    settings = get_settings()
-    if settings.gemini_api_key:
+    provider_failure_note: Optional[str] = None
+    timeout_s = float(getattr(settings, "gemini_timeout_seconds", DEFAULT_GEMINI_TIMEOUT_SECONDS) or DEFAULT_GEMINI_TIMEOUT_SECONDS)
+
+    if settings.gemini_api_key and retrieval_status == "matched":
         try:
             evidence_block = "\n".join(
-                f"- [{d['document_id']}] {d['title']} ({d['source']}, {d['year']}): {d['content']}"
+                f"- [{d['document_id']}] {d['title']} ({d['source']}, {d.get('year') or 'n.d.'}): {d['content']}"
                 for d in retrieved_docs
             )
             indoor = plan.indoor_assessment
@@ -138,62 +487,113 @@ async def answer_clean_air_question(
                 f"- {m.member_name} ({m.role}): {m.headline} | Top steps: {' ; '.join(m.recommendations[:2])}"
                 for m in plan.member_plans
             )
+            indoor_label = (
+                f"Measured sensor reading: {indoor.estimated_indoor_pm25} ug/m3"
+                if indoor.is_sensor_measured
+                else f"Physics-based ODE estimate (NOT a physical sensor measurement): {indoor.estimated_indoor_pm25} ug/m3"
+            )
 
-            prompt = f"""You are the Urban Air Quality Assistant, an ML-grounded decision-support advisor for Indian families.
+            prompt = f"""You are the Urban Air Quality Assistant, an evidence-grounded decision-support advisor for Indian families.
 
 STRICT SCIENTIFIC RULES:
-1. NEVER invent or alter AQI numbers, PM2.5 concentrations, ML predictions, or emission percentages. Use ONLY the verified outputs below.
-2. Clearly distinguish between personal exposure reduction and community emission reduction.
-3. Account for the household's budget tier ({profile.budget_tier.value}), cooking setup ({profile.cooking_fuel}, exhaust={profile.has_kitchen_exhaust}), purifier={profile.has_air_purifier}, and road proximity ({profile.road_proximity}).
-4. Cite relevant scientific references inline by source name & year (e.g., [WHO 2024], [CPCB], [Thakur & Patel 2023]).
-5. Be concise, practical, empathetic, and structured with clear headings: Situation, Practical Recommendation, Why & Expected Impact, Limitations.
+1. NEVER invent or alter AQI numbers, PM2.5 concentrations, forecast predictions, route exposure deltas, or emission percentages. Use ONLY the verified outputs below.
+2. NEVER claim a trained ML model generated a forecast when the forecast source is CAMS fallback or unavailable; report unavailable horizons as Unavailable.
+3. Distinguish physical ground-station measurements from modelled Open-Meteo CAMS estimates, and never claim unverified CPCB station calibration.
+4. Preserve indoor provenance: never describe a physics-based ODE estimate as a physical indoor sensor measurement.
+5. Clearly distinguish personal exposure reduction from CO2e emission reduction.
+6. Account for the household's budget tier ({profile.budget_tier.value}), cooking setup ({profile.cooking_fuel}, exhaust={profile.has_kitchen_exhaust}), purifier={profile.has_air_purifier}, and road proximity ({profile.road_proximity}).
+7. Cite ONLY from the REFERENCE GUIDELINES below using source name & year; NEVER invent CPCB/WHO/MoEFCC/other guidelines or URLs not listed below.
+8. Be concise, practical, empathetic, and structured with headings: Situation, Practical Recommendation, Why & Expected Impact, Limitations.
 
-LIVE ENVIRONMENTAL & ML FORECAST CONTEXT:
+LIVE ENVIRONMENTAL & FORECAST CONTEXT:
 - City: {aq.city_name} ({aq.state})
 - Station: {aq.station.station_name} ({aq.station.provider}, distance={aq.station.distance_km} km)
-- Data Tier / Freshness: {aq.source_tier.value} / {aq.freshness.value} (Last measured: {aq.last_measured_ist})
-- CPCB NAQI: {aq.naqi} ({aq.naqi_category}) — {aq.naqi_validity_note}
-- Pollutants: PM2.5={aq.pollutants.pm25} ug/m3, PM10={aq.pollutants.pm10} ug/m3, NO2={aq.pollutants.no2} ug/m3
+- Data Tier / Freshness: {aq.source_tier.value} / {aq.freshness.value} (Last measured: {aq.last_measured_ist or 'Unavailable'})
+- CPCB NAQI: {aq.naqi if aq.naqi is not None else 'Unavailable'} ({aq.naqi_category}) — {aq.naqi_validity_note}
+- Pollutants: PM2.5={aq.pollutants.pm25 if aq.pollutants.pm25 is not None else 'Unavailable'} ug/m3, PM10={aq.pollutants.pm10 if aq.pollutants.pm10 is not None else 'Unavailable'} ug/m3, NO2={aq.pollutants.no2 if aq.pollutants.no2 is not None else 'Unavailable'} ug/m3
 - Weather: Temp={aq.weather.temperature_c} C, RH={aq.weather.relative_humidity_pct}%, Wind={aq.weather.wind_speed_kmh} km/h, Inversion Risk={aq.weather.inversion_risk}
-- Trained ML Forecast ({aq.ml_forecast.model_name}): +1h={aq.ml_forecast.horizon_1h_pm25}, +6h={aq.ml_forecast.horizon_6h_pm25}, +24h={aq.ml_forecast.horizon_24h_pm25} ug/m3
+- Outdoor Forecast Source: {fc['source_label']}
+- Outdoor Forecast Horizons: +1h={fc['h1_txt']}, +6h={fc['h6_txt']}, +24h={fc['h24_txt']}
+- Forecast Provenance & Regime Notes: {fc['provenance_detail']} {fc['regime_note']}{fc['missing_note']}
+- Route Comparison Status: Unavailable unless verified road-network route geometry & corridor samples are explicitly provided.
 
-DETERMINISTIC + INDOOR ML HOUSEHOLD PLAN:
-- Indoor PM2.5: {indoor.estimated_indoor_pm25} ug/m3 ({indoor.indoor_risk_category}; {indoor.sensor_note})
+DETERMINISTIC + INDOOR PHYSICS HOUSEHOLD PLAN:
+- Indoor Status: {indoor_label} ({indoor.indoor_risk_category}; {indoor.sensor_note})
 - Window Guidance: {indoor.window_guidance}
 - Best Ventilation Windows: {', '.join(indoor.best_ventilation_windows)}
 - Family Member Plans:
 {member_summary}
 
-REFERENCE GUIDELINES:
+REFERENCE GUIDELINES (cite ONLY these):
 {evidence_block}
 
 USER QUESTION:
 {question}
 """
-            # Run synchronous Gemini SDK in threadpool so FastAPI event loop stays non-blocking
-            text = await asyncio.to_thread(_call_gemini_sync, settings.gemini_api_key, settings.gemini_model, prompt)
-            if text:
+            text = await asyncio.wait_for(
+                asyncio.to_thread(_call_gemini_sync, settings.gemini_api_key, settings.gemini_model, prompt),
+                timeout=timeout_s,
+            )
+            valid, val_reason = _validate_llm_response(
+                text, retrieved_docs, fc, plan.indoor_assessment.is_sensor_measured
+            )
+            if valid:
+                lims = _collect_limitations(aq, plan, fc, retrieval_status, q_lower)
                 res = ChatResponse(
                     answer=text,
                     situation_summary=situation_summary,
                     used_gemini=True,
+                    answer_source="llm",
+                    retrieval_status=retrieval_status,  # type: ignore[arg-type]
+                    data_freshness=aq.freshness.value,
+                    limitations=lims,
+                    cache_status="miss" if cacheable else "bypassed",
                     confidence_level=confidence,
                     citations=citations,
                     disclaimer=disclaimer,
                 )
-                await cache_set(cache_key, res.model_dump_json(), ttl_seconds=180)
+                if cacheable:
+                    await cache_set(cache_key, res.model_dump_json(), ttl_seconds=CHAT_CACHE_TTL_SECONDS)
                 return res
-        except Exception:
-            pass
 
-    fallback_text = _deterministic_grounded_reply(question, aq, plan, profile, retrieved_docs)
+            logger.warning("Gemini response rejected by grounding validator (reason=%s); using deterministic fallback.", val_reason)
+            provider_failure_note = "LLM output failed grounding validation; returned deterministic evidence-grounded response."
+        except asyncio.TimeoutError:
+            logger.warning("Gemini call timed out after %.1fs; falling back to deterministic assistant.", timeout_s)
+            provider_failure_note = "LLM provider timed out; returned deterministic evidence-grounded response."
+        except Exception as exc:
+            err_name = type(exc).__name__
+            err_msg = str(exc).lower()
+            if "429" in err_msg or "rate" in err_msg or "quota" in err_msg or "resourceexhausted" in err_name.lower():
+                logger.warning("Gemini rate-limited (%s); falling back to deterministic assistant.", err_name)
+                provider_failure_note = "LLM provider rate limit reached; returned deterministic evidence-grounded response."
+            else:
+                logger.warning("Gemini request failed (%s); falling back to deterministic assistant.", err_name)
+                provider_failure_note = "LLM provider unavailable; returned deterministic evidence-grounded response."
+
+    extra_notes = [provider_failure_note] if provider_failure_note else None
+    lims = _collect_limitations(aq, plan, fc, retrieval_status, q_lower, extra_notes=extra_notes)
+    fallback_text = _deterministic_grounded_reply(
+        question, aq, plan, profile, retrieved_docs, retrieval_status, lims
+    )
+    answer_source = "limitation" if retrieval_status != "matched" else "deterministic"
+
+    # Never cache failed LLM calls under an active LLM key; deterministic fallback may cache only when no transient LLM failure occurred
+    should_cache_fallback = cacheable and provider_failure_note is None
+
     res = ChatResponse(
         answer=fallback_text,
         situation_summary=situation_summary,
         used_gemini=False,
+        answer_source=answer_source,  # type: ignore[arg-type]
+        retrieval_status=retrieval_status,  # type: ignore[arg-type]
+        data_freshness=aq.freshness.value,
+        limitations=lims,
+        cache_status="miss" if should_cache_fallback else "bypassed",
         confidence_level=confidence,
         citations=citations,
         disclaimer=disclaimer,
     )
-    await cache_set(cache_key, res.model_dump_json(), ttl_seconds=180)
+    if should_cache_fallback:
+        await cache_set(cache_key, res.model_dump_json(), ttl_seconds=CHAT_CACHE_TTL_SECONDS)
     return res

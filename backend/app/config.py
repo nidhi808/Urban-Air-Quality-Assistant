@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Literal, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     data_gov_in_api_key: str = ""
     waqi_api_key: str = ""
     map_tile_provider: str = "google-roadmap"
+    # Optional road-network routing configuration (no fake provider or key assumed)
+    routing_provider: str = ""
+    openrouteservice_api_key: str = ""
+    osrm_base_url: str = ""
 
     database_url: str = f"sqlite:///{(ROOT_DIR / 'data' / 'urban_aq.db').as_posix()}"
     redis_url: str = ""
@@ -111,6 +115,13 @@ class Settings(BaseSettings):
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
     frontend_origin: str = "http://localhost:5173"
+    allowed_frontend_origins: str = ""
+    session_cookie_name: str = "vayumitra_session"
+    session_lifetime_days: int = 7
+    session_cookie_secure: Optional[bool] = None
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    auth_login_rate_limit_per_15m: int = 10
+    auth_register_rate_limit_per_15m: int = 10
     enable_iot_ingestion: bool = False
     iot_device_token: str = ""
 

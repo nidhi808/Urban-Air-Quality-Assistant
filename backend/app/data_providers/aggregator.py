@@ -206,11 +206,28 @@ async def _fetch_overview(
 
     # Compare against WHO 2021 24-hour PM2.5 guideline (15 ug/m3), not the 5 ug/m3 annual guideline
     who_ratio = round(pollutants.pm25 / 15.0, 1) if pollutants.pm25 is not None else None
-    ml_summary = predict_pm25_horizons(location_id, pollutants.pm25, weather, hourly_forecast)
+    ml_summary = predict_pm25_horizons(
+        location_id,
+        pollutants.pm25,
+        weather,
+        hourly_forecast,
+        current_source_tier=source_tier.value,
+    )
     if ml_summary.model_name == "anchored_cams_meteorology_baseline":
         flags.append(
             "Outdoor forecast fallback active: serving CAMS + wind stagnation baseline instead of trained XGBoost model."
         )
+        if source_tier == DataSourceTier.GROUND_STATION:
+            flags.append(
+                "Fallback kept ground-station PM2.5 separate from Open-Meteo CAMS forecast (no cross-regime blending)."
+            )
+        unavailable = (ml_summary.validation_summary or {}).get("unavailable_horizons") or []
+        if unavailable:
+            flags.append(
+                "Outdoor fallback horizon(s) unavailable due to missing/invalid target timestamp: "
+                + ", ".join(f"+{h}h" for h in unavailable)
+                + "."
+            )
     alerts = _build_alerts(naqi_val, pollutants.pm25, weather, source_tier)
 
     # Persist real-time station readings into SQLite for continuous ML dataset growth

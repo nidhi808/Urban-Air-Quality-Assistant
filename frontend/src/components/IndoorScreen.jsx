@@ -1,11 +1,7 @@
-import React, { useState } from 'react';
-import { Fan, Flame, Home, Wind } from 'lucide-react';
-import { api } from '../api';
+import React from 'react';
+import { Fan, Flame, Home, Lock, LogIn, Wind } from 'lucide-react';
 
-export default function IndoorScreen({ profile, onSaveProfile, plan, onRefreshPlan }) {
-  const [iotPm25, setIotPm25] = useState('');
-  const [iotSaved, setIotSaved] = useState(false);
-
+export default function IndoorScreen({ profile, onSaveProfile, plan, user, onOpenAuth }) {
   if (!profile || !plan) return null;
   const indoor = plan.indoor_assessment;
 
@@ -13,16 +9,23 @@ export default function IndoorScreen({ profile, onSaveProfile, plan, onRefreshPl
     onSaveProfile({ ...profile, [key]: value });
   };
 
-  const submitIot = async (e) => {
-    e.preventDefault();
-    if (!iotPm25) return;
-    await api.postIotIndoor({ profile_id: profile.profile_id, pm25: Number(iotPm25) });
-    setIotSaved(true);
-    onRefreshPlan();
-  };
-
   return (
     <div className="space-y-6">
+      {!user && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
+          <span>
+            You are viewing a local session preview. Sign in or register to save household settings to your private account.
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenAuth?.('login')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            Sign In / Register
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Household Controls */}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
@@ -92,30 +95,35 @@ export default function IndoorScreen({ profile, onSaveProfile, plan, onRefreshPl
             </div>
           </div>
 
-          {/* Optional IoT Hook */}
-          <form onSubmit={submitIot} className="border-t border-slate-800 pt-3 space-y-2">
-            <div className="text-xs font-medium text-slate-300">
-              Optional: Link Indoor PM2.5 Sensor (ESP32 / Monitor)
+          {/* Hardware IoT Device Ingestion Notice (Browser submission disabled for security) */}
+          <div className="border-t border-slate-800 pt-3 space-y-2">
+            <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              Hardware Indoor PM2.5 Sensor (ESP32 / Monitor)
             </div>
             <div className="flex gap-2">
               <input
                 type="number"
-                step="0.1"
-                min="0"
-                value={iotPm25}
-                onChange={(e) => setIotPm25(e.target.value)}
-                placeholder="Indoor PM2.5 (ug/m3)"
-                className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"
+                disabled
+                readOnly
+                value=""
+                placeholder="Direct browser sensor entry disabled"
+                className="flex-1 rounded-lg bg-slate-950/60 border border-slate-800 px-3 py-1.5 text-xs text-slate-500 cursor-not-allowed"
               />
               <button
-                type="submit"
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-white border border-slate-700 cursor-pointer"
+                type="button"
+                disabled
+                className="px-3 py-1.5 rounded-lg bg-slate-900 text-xs text-slate-500 border border-slate-800 cursor-not-allowed"
               >
-                Update
+                Device Auth Only
               </button>
             </div>
-            {iotSaved && <div className="text-[11px] text-emerald-400">Sensor value applied to indoor model.</div>}
-          </form>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              IoT ingestion requires an authenticated physical device submitting directly to{' '}
+              <code className="text-slate-300">/api/iot/indoor</code> with a server-side device token.
+              Browser secrets are never bundled into the web app.
+            </p>
+          </div>
         </div>
 
         {/* Indoor Intelligence Output */}

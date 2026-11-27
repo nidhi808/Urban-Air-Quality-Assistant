@@ -13,13 +13,14 @@ const CITY_CENTERS = {
   vasind: [19.4063, 73.261],
 };
 
-export default function CommunityScreen({ cityId, aq, liveCoords }) {
+export default function CommunityScreen({ cityId, aq, liveCoords, user, onOpenAuth }) {
   const [reports, setReports] = useState([]);
   const [disclosure, setDisclosure] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
   const [observationType, setObservationType] = useState('traffic_idling');
   const [severity, setSeverity] = useState('moderate');
   const [note, setNote] = useState('');
+  const [submitError, setSubmitError] = useState('');
 
   const load = async () => {
     const res = await api.getCommunity(cityId);
@@ -33,17 +34,31 @@ export default function CommunityScreen({ cityId, aq, liveCoords }) {
 
   const submitReport = async (e) => {
     e.preventDefault();
+    if (!user) {
+      setSubmitError('Please sign in to submit a neighbourhood observation.');
+      onOpenAuth?.('login');
+      return;
+    }
     if (!neighborhood.trim()) return;
-    await api.postCommunity({
-      city_id: cityId,
-      neighborhood: neighborhood.trim(),
-      observation_type: observationType,
-      severity,
-      note,
-    });
-    setNeighborhood('');
-    setNote('');
-    load();
+    setSubmitError('');
+    try {
+      await api.postCommunity({
+        city_id: cityId,
+        neighborhood: neighborhood.trim(),
+        observation_type: observationType,
+        severity,
+        note,
+      });
+      setNeighborhood('');
+      setNote('');
+      load();
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        setSubmitError(err?.message || 'Authenticated session and CSRF validation required.');
+      } else {
+        setSubmitError(err?.message || 'Unable to submit community report.');
+      }
+    }
   };
 
   return (
@@ -108,6 +123,11 @@ export default function CommunityScreen({ cityId, aq, liveCoords }) {
           >
             Submit Neighbourhood Observation
           </button>
+          {submitError && (
+            <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+              {submitError}
+            </p>
+          )}
         </form>
 
         {/* Verified Reference + Crowdsourced Feed */}

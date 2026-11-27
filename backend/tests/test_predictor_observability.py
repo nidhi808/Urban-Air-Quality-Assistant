@@ -77,7 +77,9 @@ def test_predictor_missing_artifact_logs_once_and_hides_internals(tmp_path, capl
         res2 = predictor.predict_pm25_horizons("mumbai", 60.0, wx, pts)
 
     assert res1.model_name == "anchored_cams_meteorology_baseline"
-    assert res1.confidence_note == "Fallback CAMS + wind stagnation trajectory (trained ML model unavailable)."
+    assert res1.confidence_note.startswith(
+        "Fallback CAMS + wind stagnation trajectory (trained ML model unavailable)."
+    )
     assert str(tmp_path) not in res1.confidence_note
     assert len(caplog.records) == 1
     assert "city_id=mumbai" in caplog.records[0].message
@@ -94,9 +96,8 @@ def test_predictor_insufficient_history_logs_distinct_reason(caplog):
         res = predictor.predict_pm25_horizons("pune", 55.0, wx, pts)
 
     assert res.model_name == "anchored_cams_meteorology_baseline"
-    assert (
-        res.confidence_note
-        == "Fallback CAMS + wind stagnation trajectory (insufficient recent CAMS history for ML features)."
+    assert res.confidence_note.startswith(
+        "Fallback CAMS + wind stagnation trajectory (insufficient recent CAMS history for ML features)."
     )
     assert len(caplog.records) == 1
     assert "city_id=pune" in caplog.records[0].message
@@ -120,7 +121,9 @@ def test_predictor_artifact_load_exception_logs_traceback_once_without_leaking(t
 
     assert mock_load.call_count == 1
     assert res1.model_name == "anchored_cams_meteorology_baseline"
-    assert res1.confidence_note == "Fallback CAMS + wind stagnation trajectory (trained ML model unavailable)."
+    assert res1.confidence_note.startswith(
+        "Fallback CAMS + wind stagnation trajectory (trained ML model unavailable)."
+    )
     assert secret_detail not in res1.confidence_note
     assert "RuntimeError" not in res1.confidence_note
     assert len(caplog.records) == 1
@@ -143,9 +146,8 @@ def test_predictor_inference_exception_logs_traceback_and_hides_internals(caplog
         res = predictor.predict_pm25_horizons("bengaluru", 45.0, wx, pts)
 
     assert res.model_name == "anchored_cams_meteorology_baseline"
-    assert (
-        res.confidence_note
-        == "Fallback CAMS + wind stagnation trajectory (ML inference unavailable for current input)."
+    assert res.confidence_note.startswith(
+        "Fallback CAMS + wind stagnation trajectory (ML inference unavailable for current input)."
     )
     assert secret_detail not in res.confidence_note
     assert "ValueError" not in res.confidence_note

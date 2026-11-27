@@ -8,11 +8,16 @@ import {
   Home,
   Leaf,
   LocateFixed,
+  LogIn,
+  LogOut,
   MapPin,
   Search,
+  UserCheck,
   Wind,
 } from 'lucide-react';
 import { api } from './api';
+import { useAuth } from './context/AuthContext';
+import AuthPanel from './components/AuthPanel';
 import DashboardScreen from './components/DashboardScreen';
 import RoutineScreen from './components/RoutineScreen';
 import IndoorScreen from './components/IndoorScreen';
@@ -32,7 +37,23 @@ const TABS = [
   { id: 'community', label: 'Community', icon: Building2 },
 ];
 
+const PREVIEW_PROFILE_TEMPLATE = {
+  profile_id: 'anonymous_preview',
+  city_id: 'mumbai',
+  household_size: 4,
+  cooking_fuel: 'lpg',
+  has_kitchen_exhaust: false,
+  burns_incense_or_coils: true,
+  has_air_purifier: false,
+  purifier_cadr_m3h: 0,
+  road_proximity: 'main_road',
+  window_type: 'openable',
+  budget_tier: 'low',
+  members: [],
+};
+
 export default function App() {
+  const { user, authProfile, setAuthProfile, authLoading, openAuthModal, logout } = useAuth();
   const [cities, setCities] = useState([]);
   const [cityId, setCityId] = useState('mumbai');
   const [liveCoords, setLiveCoords] = useState(null);
@@ -43,22 +64,36 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [aq, setAq] = useState(null);
   const [mlMetrics, setMlMetrics] = useState(null);
-  const [profile, setProfile] = useState(null);
+  const [profile, setProfile] = useState(PREVIEW_PROFILE_TEMPLATE);
   const [plan, setPlan] = useState(null);
   const [impact, setImpact] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [mutationNotice, setMutationNotice] = useState('');
 
-  const loadCityBundle = async (targetCity, profOverride = null, force = false, coords = liveCoords) => {
+  const loadCityBundle = async (
+    targetCity,
+    profOverride = null,
+    force = false,
+    coords = liveCoords,
+    activeUser = user
+  ) => {
     setError('');
     try {
-      const [aqData, profData] = await Promise.all([
-        coords
-          ? api.getAirQualityByCoords(coords.lat, coords.lon, coords.name || 'Custom Location', force, coords)
-          : api.getAirQuality(targetCity, force),
-        profOverride ? Promise.resolve(profOverride) : api.getProfile('default_mumbai_family'),
-      ]);
+      const aqData = coords
+        ? await api.getAirQualityByCoords(coords.lat, coords.lon, coords.name || 'Custom Location', force, coords)
+        : await api.getAirQuality(targetCity, force);
+
+      let profData = profOverride;
+      if (!profData) {
+        if (activeUser?.user_id) {
+          profData = authProfile || (await api.getProfile(activeUser.user_id));
+        } else {
+          profData = PREVIEW_PROFILE_TEMPLATE;
+        }
+      }
+
       const resolvedCoords = coords
         ? {
             ...coords,
@@ -84,10 +119,11 @@ export default function App() {
       setAq(aqData);
       setProfile(updatedProf);
 
-      const [planData, impactData] = await Promise.all([
-        api.getActionPlan(effectiveCity, updatedProf, resolvedCoords),
-        api.getImpact(updatedProf.profile_id, effectiveCity),
-      ]);
+      const planPromise = api.getActionPlan(effectiveCity, updatedProf, resolvedCoords);
+      const impactPromise = activeUser?.user_id
+        ? api.getImpact(activeUser.user_id, effectiveCity)
+        : Promise.resolve(null);
+      const [planData, impactData] = await Promise.all([planPromise, impactPromise]);
       setPlan(planData);
       setImpact(impactData);
     } catch (err) {
@@ -101,9 +137,18 @@ export default function App() {
   useEffect(() => {
     api.getCities().then(setCities).catch(() => {});
     api.getMlMetrics().then(setMlMetrics).catch(() => {});
+  }, []);
 
-    // Auto-detect user's live GPS location on startup; gracefully fall back to default city if unavailable
-    if (navigator.geolocation) {
+  useEffect(() => {
+    if (authLoading) return;
+    // Restore city data cleanly after auth state resolves (and on login/logout transitions)
+    if (user?.user_id) {
+      loadCityBundle(cityId, authProfile || null, false, liveCoords, user);
+      return;
+    }
+
+    setImpact(null);
+    if (!aq && navigator.geolocation) {
       setLocating(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -113,18 +158,18 @@ export default function App() {
             name: 'Custom Location',
           };
           setLocating(false);
-          loadCityBundle(cityId, null, false, coords);
+          loadCityBundle(cityId, PREVIEW_PROFILE_TEMPLATE, false, coords, null);
         },
         () => {
           setLocating(false);
-          loadCityBundle(cityId, null, false, null);
+          loadCityBundle(cityId, PREVIEW_PROFILE_TEMPLATE, false, null, null);
         },
         { enableHighAccuracy: true, timeout: 6000 }
       );
     } else {
-      loadCityBundle(cityId, null, false, null);
+      loadCityBundle(cityId, PREVIEW_PROFILE_TEMPLATE, false, liveCoords, null);
     }
-  }, []);
+  }, [authLoading, user?.user_id]);
 
   useEffect(() => {
     const q = areaQuery.trim();
@@ -188,22 +233,70 @@ export default function App() {
 
   const handleSaveProfile = async (nextProfile) => {
     setProfile(nextProfile);
-    await api.updateProfile(nextProfile.profile_id, nextProfile);
+    setMutationNotice('');
+    if (!user?.user_id) {
+      setMutationNotice('Local preview updated. Sign in or register to save household settings to your account.');
+      const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
+      setPlan(nextPlan);
+      return;
+    }
+    try {
+      const serverProfile = await api.updateProfile(user.user_id, {
+        ...nextProfile,
+        profile_id: user.user_id,
+      });
+      setProfile(serverProfile);
+      setAuthProfile(serverProfile);
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        setMutationNotice(err?.message || 'Sign in with your account to save profile changes.');
+      } else {
+        setError(err?.message || 'Failed to save profile.');
+      }
+    }
     const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
     setPlan(nextPlan);
   };
 
   const handleLogAction = async (payload) => {
-    const res = await api.logImpact(
-      { ...payload, profile_id: profile?.profile_id || 'default_mumbai_family' },
-      cityId
-    );
-    setImpact(res);
+    setMutationNotice('');
+    if (!user?.user_id) {
+      setMutationNotice('Please sign in or register to log completed actions.');
+      openAuthModal('login');
+      return false;
+    }
+    try {
+      const res = await api.logImpact(
+        { ...payload, profile_id: user.user_id },
+        cityId
+      );
+      setImpact(res);
+      return true;
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        setMutationNotice(err?.message || 'Authenticated session and CSRF validation required.');
+        return false;
+      }
+      throw err;
+    }
   };
 
   const handleResetImpact = async () => {
-    const res = await api.resetImpact(profile?.profile_id || 'default_mumbai_family');
-    setImpact(res);
+    setMutationNotice('');
+    if (!user?.user_id) {
+      openAuthModal('login');
+      return;
+    }
+    try {
+      const res = await api.resetImpact(user.user_id);
+      setImpact(res);
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        setMutationNotice(err?.message || 'Session authentication required (HTTP ' + err.status + ').');
+      } else {
+        setError(err?.message || 'Failed to reset impact logs.');
+      }
+    }
   };
 
   return (
@@ -302,6 +395,44 @@ export default function App() {
                 </option>
               ))}
             </select>
+
+            {user ? (
+              <div className="flex items-center gap-2 ml-1 pl-2 border-l border-slate-800">
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200 max-w-[170px] truncate"
+                  title={user.email}
+                >
+                  <UserCheck className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                  <span className="truncate">{user.display_name || user.email}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('register')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+                >
+                  Register
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -333,6 +464,11 @@ export default function App() {
         {error && (
           <div className="mb-4 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-300">
             {error}
+          </div>
+        )}
+        {mutationNotice && (
+          <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            {mutationNotice}
           </div>
         )}
 
@@ -371,20 +507,49 @@ export default function App() {
                 profile={profile}
                 onSaveProfile={handleSaveProfile}
                 plan={plan}
+                user={user}
+                onOpenAuth={openAuthModal}
                 onRefreshPlan={() => loadCityBundle(cityId, profile, false, liveCoords)}
               />
             )}
             {activeTab === 'sustainable' && (
-              <SustainableScreen plan={plan} onLogAction={handleLogAction} />
+              <SustainableScreen
+                plan={plan}
+                onLogAction={handleLogAction}
+                user={user}
+                onOpenAuth={openAuthModal}
+              />
             )}
             {activeTab === 'impact' && (
-              <ImpactScreen impact={impact} onResetImpact={handleResetImpact} />
+              <ImpactScreen
+                impact={impact}
+                onResetImpact={handleResetImpact}
+                user={user}
+                onOpenAuth={openAuthModal}
+              />
             )}
-            {activeTab === 'chat' && <ChatScreen cityId={cityId} profile={profile} liveCoords={liveCoords} />}
-            {activeTab === 'community' && <CommunityScreen cityId={cityId} aq={aq} liveCoords={liveCoords} />}
+            {activeTab === 'chat' && (
+              <ChatScreen
+                key={user?.user_id || 'anon'}
+                cityId={cityId}
+                profile={profile}
+                liveCoords={liveCoords}
+              />
+            )}
+            {activeTab === 'community' && (
+              <CommunityScreen
+                cityId={cityId}
+                aq={aq}
+                liveCoords={liveCoords}
+                user={user}
+                onOpenAuth={openAuthModal}
+              />
+            )}
           </>
         )}
       </main>
+
+      <AuthPanel />
 
       <LocationPicker
         isOpen={pickerOpen}

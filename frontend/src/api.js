@@ -1,18 +1,56 @@
+import {
+  buildAuthRequestOptions,
+  setInMemoryCsrfToken,
+} from './utils/authSession';
+
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
+let unauthorizedHandler = null;
+
+export function setCsrfToken(token) {
+  setInMemoryCsrfToken(token);
+}
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = typeof fn === 'function' ? fn : null;
+}
+
 async function request(path, options = {}) {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+  const res = await fetch(`${BASE_URL}${path}`, buildAuthRequestOptions(options));
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `Request failed (${res.status})`);
+    let message = text || `Request failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed.detail === 'string') {
+        message = parsed.detail;
+      }
+    } catch {
+      // Keep plain text error message
+    }
+    if (
+      res.status === 401 &&
+      unauthorizedHandler &&
+      path !== '/api/auth/login' &&
+      path !== '/api/auth/register' &&
+      path !== '/api/auth/me'
+    ) {
+      unauthorizedHandler();
+    }
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
 
 export const api = {
+  authMe: () => request('/api/auth/me'),
+  authRegister: (payload) =>
+    request('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  authLogin: (payload) =>
+    request('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  authLogout: () => request('/api/auth/logout', { method: 'POST' }),
   getHealth: () => request('/api/health'),
   getMlMetrics: () => request('/api/ml/metrics'),
   getCities: () => request('/api/cities'),
@@ -57,9 +95,9 @@ export const api = {
     }
     return request(`/api/air-quality/monthly-trends?${params.toString()}`);
   },
-  getProfile: (profileId = 'default_mumbai_family') => request(`/api/profile/${profileId}`),
+  getProfile: (profileId) => request(`/api/profile/${encodeURIComponent(profileId)}`),
   updateProfile: (profileId, profile) =>
-    request(`/api/profile/${profileId}`, { method: 'PUT', body: JSON.stringify(profile) }),
+    request(`/api/profile/${encodeURIComponent(profileId)}`, { method: 'PUT', body: JSON.stringify(profile) }),
   getActionPlan: (cityId, profile, coords = null) =>
     request('/api/action-plan', {
       method: 'POST',
@@ -80,5 +118,4 @@ export const api = {
   chat: (payload) => request('/api/chat', { method: 'POST', body: JSON.stringify(payload) }),
   getCommunity: (cityId) => request(`/api/community/${cityId}`),
   postCommunity: (payload) => request('/api/community', { method: 'POST', body: JSON.stringify(payload) }),
-  postIotIndoor: (payload) => request('/api/iot/indoor', { method: 'POST', body: JSON.stringify(payload) }),
 };
