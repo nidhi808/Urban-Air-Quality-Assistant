@@ -1,0 +1,102 @@
+[
+  {
+    "document_id": "who_personal_interventions_2024",
+    "title": "WHO Personal Interventions and Risk Communication on Air Pollution",
+    "source": "World Health Organization (WHO)",
+    "year": 2024,
+    "topic": "health_exposure",
+    "recommendation_type": "preventive",
+    "evidence_level": "Guideline",
+    "content": "Personal air pollution exposure depends on pollutant concentration, exposure duration, location (indoor vs outdoor), and breathing rate during physical activity. Strenuous outdoor exercise during high-pollution episodes increases minute ventilation and inhaled particulate dose. Vulnerable populations—including children, older adults, pregnant individuals, and people with asthma, COPD, or cardiovascular disease—should shift vigorous outdoor activity indoors or to lower-pollution periods when air quality deteriorates."
+  },
+  {
+    "document_id": "who_personal_actions_euro_2024",
+    "title": "WHO Personal-Level Actions to Reduce Exposure to Outdoor and Indoor Air Pollution",
+    "source": "World Health Organization (WHO)",
+    "year": 2024,
+    "topic": "masks_exercise_indoor",
+    "recommendation_type": "preventive",
+    "evidence_level": "Guideline",
+    "content": "Well-fitted respirators (such as N95/FFP2) significantly reduce inhaled fine particulate matter (PM2.5), whereas loose cloth or standard surgical masks offer poor peripheral seal and limited protection against fine particles. WHO notes that much personal-intervention evidence originates in Europe and North America, so affordability, housing ventilation, and local feasibility must guide advice in low- and middle-income urban settings."
+  },
+  {
+    "document_id": "cpcb_naqi_methodology",
+    "title": "CPCB National Air Quality Index (NAQI) Methodology & Breakpoints",
+    "source": "Central Pollution Control Board (CPCB), India",
+    "year": 2014,
+    "topic": "aqi_standards",
+    "recommendation_type": "advisory",
+    "evidence_level": "Regulatory Standard",
+    "content": "India's National Air Quality Index classifies air quality into six bands: Good (0-50), Satisfactory (51-100), Moderate (101-200), Poor (201-300), Very Poor (301-400), and Severe (401-500). Overall NAQI equals the highest sub-index among valid pollutants, provided at least three pollutants are available and at least one is PM2.5 or PM10. AQI is an index, not a direct physical concentration unit; PM2.5 and PM10 concentrations in ug/m3 must be retained for exposure calculations."
+  },
+  {
+    "document_id": "thakur_patel_indoor_india_2023",
+    "title": "Indoor Air Quality in Urban India: Current Status, Research Gap, and the Way Forward",
+    "source": "Thakur & Patel, Environmental Science & Technology Letters (ACS)",
+    "year": 2023,
+    "topic": "indoor_air_quality",
+    "recommendation_type": "mitigation",
+    "evidence_level": "Peer-Reviewed Research",
+    "content": "Staying indoors in urban Indian homes does not automatically guarantee clean air. Indoor PM2.5, NO2, and VOC levels are driven by outdoor infiltration through windows/doors near busy roads combined with indoor combustion sources such as LPG/gas cooking, frying, incense/agarbatti burning, mosquito coils, and dry sweeping resuspension. Closing all windows indefinitely while cooking without externally vented exhaust traps pollutants inside."
+  },
+  {
+    "document_id": "dalton_iitkgp_indoor",
+    "title": "DALTON Indoor Air Quality & Household Activity Dynamics",
+    "source": "UbiNet Research Group, IIT Kharagpur",
+    "year": 2024,
+    "topic": "indoor_air_quality",
+    "recommendation_type": "preventive",
+    "evidence_level": "Peer-Reviewed Dataset Study",
+    "content": "Multi-site Indian residential and institutional monitoring shows clear PM2.5, CO2, and VOC spikes correlated with cooking, sweeping/cleaning, occupancy, and outdoor air entry across summer and winter seasons. Source control—using externally vented kitchen exhaust, covering pans, damp mopping instead of dry sweeping, and timing brief cross-ventilation during lower outdoor PM2.5 hours—reduces indoor peaks."
+  },
+  {
+    "document_id": "diy_filtration_hepa_guidance",
+    "title": "Low-Cost DIY Filtration (Corsi-Rosenthal Box) vs Commercial HEPA Purifiers",
+    "source": "Indoor Air Filtration Engineering Consensus",
+    "year": 2023,
+    "topic": "indoor_filtration",
+    "recommendation_type": "mitigation",
+    "evidence_level": "Engineering Research",
+    "content": "For households unable to afford commercial HEPA purifiers, sealing a MERV-13 (or compatible HEPA) filter onto a standard box fan provides meaningful Clean Air Delivery Rate (CADR) particulate reduction in closed bedrooms at low cost. Users must ensure proper frame sealing, avoid electrostatic ionizers that emit ozone, never leave improvised fans unattended with blocked airflow, and pair filtration with indoor source control. Houseplants do not provide meaningful room-scale PM2.5 filtration."
+  },
+  {
+    "document_id": "multimodal_routing_2022",
+    "title": "Multimodal Routing Framework for Urban Environments Considering Air Quality and Congestion",
+    "source": "ScienceDirect Transportation Research",
+    "year": 2022,
+    "topic": "routing_commute",
+    "recommendation_type": "preventive",
+    "evidence_level": "Peer-Reviewed Research",
+    "content": "Conventional navigation minimizes distance or travel time, frequently routing commuters along congested diesel/petrol arterial roads with elevated roadside PM2.5 and NO2. Evaluating routes by cumulative relative exposure E = sum(C_i * t_i) alongside travel time reveals slightly longer secondary corridors or enclosed metro journeys can substantially lower personal exposure."
+  },
+  {
+    "document_id": "ceew_behaviour_change_india",
+    "title": "Reducing India's Air Pollution by Changing Mass People Behaviours",
+    "source": "Council on Energy, Environment and Water (CEEW)",
+    "year": 2022,
+    "topic": "behaviour_sustainability",
+    "recommendation_type": "sustainable",
+    "evidence_level": "Policy & Behavioural Research",
+    "content": "Providing air-quality information alone has limited effect on shifting commuting or household energy habits. Behavioural interventions are far more effective when paired with feasible, affordable alternatives, clear goal-setting, action commitment, and visible feedback showing measurable personal and environmental impact."
+  },
+  {
+    "document_id": "ipcc_cea_arai_emissions",
+    "title": "Urban Transport & Household Cooking Emission Factors (India Reference)",
+    "source": "IPCC / ARAI / Central Electricity Authority (CEA)",
+    "year": 2023,
+    "topic": "emissions_impact",
+    "recommendation_type": "sustainable",
+    "evidence_level": "Technical Reference",
+    "content": "Typical passenger-km CO2e factors for Indian urban travel place solo petrol cars (~0.171 kg CO2e/km) substantially higher than two-wheelers (~0.062 kg CO2e/km), city buses (~0.045 kg CO2e/pkm), and urban metro/suburban rail (~0.028 kg CO2e/pkm). Reducing personal exposure and reducing CO2e emissions are distinct metrics and must be calculated and disclosed separately with clear assumptions."
+  },
+  {
+    "document_id": "neuro_air_2026",
+    "title": "Neuro-Air: Multi-Agent AI for End-to-End Air Quality Analysis and Decision Support",
+    "source": "npj Clean Air (Nature Portfolio)",
+    "year": 2026,
+    "topic": "ai_reliability",
+    "recommendation_type": "advisory",
+    "evidence_level": "Peer-Reviewed Research",
+    "content": "Reliable GenAI air-quality assistants separate deterministic calculations and real-time sensor validation from natural-language explanation. Grounding language models with retrieved scientific guidelines, explicit uncertainty labels, and source freshness tags prevents hallucinations such as recommending open windows during severe outdoor smog or inventing exposure percentages."
+  }
+]

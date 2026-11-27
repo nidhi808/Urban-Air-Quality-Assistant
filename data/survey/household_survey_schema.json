@@ -1,0 +1,57 @@
+{
+  "survey_title": "Urban Indian Household Air Quality & Lifestyle Survey (Prototype Evaluation Dataset E)",
+  "target_sample_size": "30-50 households + 20-30 edge-case test profiles",
+  "ethical_note": "Collects broad lifestyle and ventilation habits without storing sensitive clinical/medical histories. Used for prototype personalization evaluation, not national statistical generalization.",
+  "fields": [
+    {"key": "city_id", "type": "select", "options": ["delhi", "mumbai", "pune", "bengaluru", "nashik"]},
+    {"key": "household_size", "type": "integer", "min": 1, "max": 12},
+    {"key": "cooking_fuel", "type": "select", "options": ["lpg", "electric_induction", "mixed", "biomass"]},
+    {"key": "has_kitchen_exhaust", "type": "boolean"},
+    {"key": "burns_incense_or_coils", "type": "boolean"},
+    {"key": "has_air_purifier", "type": "boolean"},
+    {"key": "road_proximity", "type": "select", "options": ["quiet_residential", "moderate_street", "main_road"]},
+    {"key": "window_type", "type": "select", "options": ["openable", "limited", "sealed_ac"]},
+    {"key": "budget_tier", "type": "select", "options": ["free", "low", "medium", "high"]},
+    {"key": "primary_commute_mode", "type": "select", "options": ["car", "two_wheeler", "bus", "metro", "train", "walk", "none"]},
+    {"key": "commute_minutes_one_way", "type": "integer", "min": 0, "max": 180},
+    {"key": "preferred_outdoor_hour", "type": "integer", "min": 0, "max": 23}
+  ],
+  "seed_scenarios": [
+    {
+      "scenario_name": "Mumbai Budget Family (Default Reference)",
+      "city_id": "mumbai",
+      "household_size": 4,
+      "cooking_fuel": "lpg",
+      "has_kitchen_exhaust": false,
+      "burns_incense_or_coils": true,
+      "has_air_purifier": false,
+      "road_proximity": "main_road",
+      "window_type": "openable",
+      "budget_tier": "low"
+    },
+    {
+      "scenario_name": "Delhi Senior & Student Apartment",
+      "city_id": "delhi",
+      "household_size": 3,
+      "cooking_fuel": "lpg",
+      "has_kitchen_exhaust": true,
+      "burns_incense_or_coils": false,
+      "has_air_purifier": true,
+      "road_proximity": "main_road",
+      "window_type": "limited",
+      "budget_tier": "medium"
+    },
+    {
+      "scenario_name": "Pune Zero-Cost Student Flat",
+      "city_id": "pune",
+      "household_size": 2,
+      "cooking_fuel": "electric_induction",
+      "has_kitchen_exhaust": false,
+      "burns_incense_or_coils": false,
+      "has_air_purifier": false,
+      "road_proximity": "moderate_street",
+      "window_type": "openable",
+      "budget_tier": "free"
+    }
+  ]
+}
