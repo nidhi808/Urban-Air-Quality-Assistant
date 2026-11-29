@@ -20,6 +20,8 @@ frontend/.vite/
 
 # Local databases, caches & large raw datasets
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 data/raw/
@@ -27,6 +29,7 @@ data/processed/
 ml_artifacts/*.pkl
 ml_artifacts/*.joblib
 ml_artifacts/*.json
+!ml_artifacts/forecaster_metrics.json
 chroma_db/
 faiss_index/
 

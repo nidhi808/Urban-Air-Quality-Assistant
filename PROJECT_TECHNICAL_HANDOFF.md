@@ -553,7 +553,7 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 
 ## 8. RAG and LLM Architecture (`backend/app/rag/`)
 
-- **Knowledge Source:** Static JSON file [scientific_corpus.json](file:///C:/Users/Nidhi%20Vekhande/Desktop/Urban-Air-Quality-Assistant/backend/app/rag/knowledge_base/scientific_corpus.json) containing **10 pre-chunked documents** (WHO 2024 personal interventions & EURO actions, CPCB NAQI 2014, Thakur & Patel 2023, DALTON IIT-KGP 2024, DIY filtration 2023, Multimodal routing 2022, CEEW 2022, IPCC/ARAI/CEA 2023, Neuro-Air 2026). **Zero dynamic PDF/web ingestion or splitting pipeline exists.**
+- **Knowledge Source:** Static JSON file [scientific_corpus.json](backend/app/rag/knowledge_base/scientific_corpus.json) containing **10 pre-chunked documents** (WHO 2024 personal interventions & EURO actions, CPCB NAQI 2014, Thakur & Patel 2023, DALTON IIT-KGP 2024, DIY filtration 2023, Multimodal routing 2022, CEEW 2022, IPCC/ARAI/CEA 2023, Neuro-Air 2026). **Zero dynamic PDF/web ingestion or splitting pipeline exists.**
 - **Retrieval (`retriever.py:ScientificRetriever`):**
   - Fits `sklearn.feature_extraction.text.TfidfVectorizer(stop_words="english", ngram_range=(1, 2))` on `{title} {topic} {source} {content}` once via singleton `get_retriever()`.
   - `search(query, top_k=3)` scores `cosine_similarity` plus deterministic `+0.15` boosts on exact domain keyword sets (`window/cook/lpg/incense/purifier` -> `indoor` topic; `run/jog/kids/mask/n95` -> `health_exposure` / `masks_exercise_indoor`; `route/commute/metro` -> `routing_commute` / `emissions_impact`).
@@ -601,7 +601,7 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 
 ## 11. Testing and Quality Assurance
 
-- **Test Suite Location:** Single file [test_core.py](file:///C:/Users/Nidhi%20Vekhande/Desktop/Urban-Air-Quality-Assistant/backend/tests/test_core.py) (**14 test functions**, `0` frontend test files, `0` skipped tests).
+- **Test Suite Location:** Single file [test_core.py](backend/tests/test_core.py) (**14 test functions**, `0` frontend test files, `0` skipped tests).
 - **Test Categories Present:**
   - *Unit Domain / Math (6):* `test_cpcb_naqi_breakpoints_and_minimum_rule`, `test_validator_never_zero_imputes_missing_or_invalid`, `test_freshness_classification`, `test_who_24h_ratio_and_cpcb_pm10_prominence`, `test_exposure_and_impact_blank_until_logged`, `test_route_scorer_orders_lower_exposure_first_when_requested`.
   - *Indoor ODE Physics & Feature Parity (2):* `test_indoor_advisor_accounts_for_cooking_and_high_outdoor_pm25`, `test_physics_indoor_mass_balance_estimator_and_feature_parity` (tests zero source, zero outdoor, zero ACH, zero & rated CADR scaling, `2400 m3/h` high filtration, `t=0`, `t=48h` steady-state convergence `<1e-6`, `L=1e-13` vs 50-digit `Decimal`, `L=1e-8` `-expm1`, measured-vs-predicted separation, absent sensor tolerance, negative duration/NaN/Inf/`sensor_tolerance_pct` `ValueError`, zero sensor reading `0.0`, legacy `estimated_indoor_pm25` semantics, unrounded `<1e-9` conservation, and `build_forecast_features` columns).
