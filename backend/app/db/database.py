@@ -37,6 +37,8 @@ class UserRow(Base):
     email = Column(String(254), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
     display_name = Column(String(120), nullable=False, default="")
+    auth_provider = Column(String(32), nullable=False, default="local")
+    google_sub = Column(String(128), unique=True, index=True, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -157,6 +159,14 @@ def init_db() -> None:
     # Safe additive migrations for pre-existing databases
     inspector = inspect(_ENGINE)
     table_names = set(inspector.get_table_names())
+    if "users" in table_names:
+        user_cols = {col["name"] for col in inspector.get_columns("users")}
+        with _ENGINE.begin() as conn:
+            if "auth_provider" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN auth_provider VARCHAR(32) NOT NULL DEFAULT 'local'"))
+            if "google_sub" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(128)"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
     if "household_profiles" in table_names:
         prof_cols = {col["name"] for col in inspector.get_columns("household_profiles")}
         if "owner_user_id" not in prof_cols:

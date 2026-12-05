@@ -74,6 +74,16 @@ export function AuthProvider({ children }) {
     return res;
   };
 
+  const loginWithGoogle = useCallback(async (credential) => {
+    const res = await api.authGoogle(credential);
+    setCsrfToken(res.csrf_token || '');
+    setUser(res.user || null);
+    setAuthProfile(res.profile || null);
+    setAuthNotice('');
+    setAuthModalMode(null);
+    return res;
+  }, []);
+
   const logout = async () => {
     try {
       await api.authLogout();
@@ -106,6 +116,7 @@ export function AuthProvider({ children }) {
         closeAuthModal,
         login,
         register,
+        loginWithGoogle,
         logout,
         clearSessionState,
       }}

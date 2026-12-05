@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.auth import (
+    authenticate_or_create_google_user,
     authenticate_user_credentials,
     check_auth_rate_limit,
     clear_auth_attempt,
@@ -30,6 +31,7 @@ from app.auth import (
     create_user_account,
     create_user_session,
     ensure_user_profile,
+    google_auth_rate_bucket,
     is_cookie_secure,
     login_rate_buckets,
     record_auth_attempt,
@@ -38,6 +40,7 @@ from app.auth import (
     set_session_cookie,
     validate_session_token,
     verify_csrf_header,
+    verify_google_id_token,
 )
 from app.cache import cache_status, close_redis
 from app.circuit_breaker import CIRCUITS
@@ -87,6 +90,8 @@ from app.schemas import (
     ChatResponse,
     CleanAirActionPlan,
     CommunityReportInput,
+    GoogleAuthConfigResponse,
+    GoogleAuthRequest,
     HouseholdProfile,
     ImpactSummary,
     RouteComparisonResponse,
@@ -466,6 +471,72 @@ def login_account(req: AuthLoginRequest, request: Request, response: Response) -
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     clear_auth_attempt(ip_email_bucket)
+    old_raw = request.cookies.get(settings.session_cookie_name)
+    raw_token, sess_row = create_user_session(
+        user_row.id,
+        lifetime_days=settings.session_lifetime_days,
+        rotate_from_raw_token=old_raw,
+    )
+    set_session_cookie(response, raw_token, settings)
+    profile = ensure_user_profile(user_row.id)
+
+    principal = AuthenticatedUser(
+        user_id=user_row.id,
+        display_name=user_row.display_name or user_row.email,
+        email=user_row.email,
+        session_id=sess_row.id,
+        csrf_token=sess_row.csrf_token,
+        created_at=user_row.created_at.isoformat() if user_row.created_at else None,
+    )
+    return _build_auth_response(principal, profile)
+
+
+@app.get("/api/auth/google/config", response_model=GoogleAuthConfigResponse)
+def get_google_auth_config() -> GoogleAuthConfigResponse:
+    client_id = (settings.google_client_id or "").strip()
+    return GoogleAuthConfigResponse(enabled=bool(client_id), client_id=client_id)
+
+
+@app.post("/api/auth/google", response_model=AuthSessionResponse)
+def google_sign_in(req: GoogleAuthRequest, request: Request, response: Response) -> AuthSessionResponse:
+    client_id = (settings.google_client_id or "").strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Google Sign-In is not configured on this server (GOOGLE_CLIENT_ID missing).",
+        )
+
+    ip = extract_client_ip(request)
+    g_bucket = google_auth_rate_bucket(ip)
+    per_ip_limit = max(1, int(settings.auth_login_rate_limit_per_15m)) * 3
+    allowed, retry_after = check_auth_rate_limit(g_bucket, per_ip_limit)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many Google sign-in attempts. Retry after {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        claims = verify_google_id_token(req.credential, client_id)
+    except Exception:
+        record_auth_attempt(g_bucket, per_ip_limit)
+        raise HTTPException(status_code=401, detail="Invalid or unverified Google credential.")
+
+    user_row, status = authenticate_or_create_google_user(
+        google_sub=claims["sub"],
+        email=claims["email"],
+        display_name=claims.get("display_name", ""),
+    )
+    if status == "email_conflict_local":
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists using password sign-in. Sign in with your email and password.",
+        )
+    if user_row is None or status != "ok":
+        raise HTTPException(status_code=401, detail="This account is inactive or unavailable.")
+
+    clear_auth_attempt(g_bucket)
     old_raw = request.cookies.get(settings.session_cookie_name)
     raw_token, sess_row = create_user_session(
         user_row.id,

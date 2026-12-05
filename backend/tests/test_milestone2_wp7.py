@@ -402,3 +402,85 @@ def test_production_cookie_secure_flag_and_cors_never_wildcard(monkeypatch):
     origins = main_mod._resolve_cors_origins()
     assert "*" not in origins
     assert "https://app.vayumitra.in" in origins
+
+
+def test_google_sign_in_config_verification_and_account_conflict(tmp_path, monkeypatch):
+    with _isolated_auth_db(tmp_path):
+        client = TestClient(main_mod.app)
+
+        # Unconfigured state exposes enabled=False and rejects login cleanly
+        monkeypatch.setattr(main_mod.settings, "google_client_id", "")
+        cfg_off = client.get("/api/auth/google/config")
+        assert cfg_off.status_code == 200
+        assert cfg_off.json() == {"enabled": False, "client_id": ""}
+
+        no_cfg = client.post("/api/auth/google", json={"credential": "x" * 30})
+        assert no_cfg.status_code == 503
+
+        # Configured client_id
+        monkeypatch.setattr(main_mod.settings, "google_client_id", "test-google-client-id.apps.googleusercontent.com")
+        cfg_on = client.get("/api/auth/google/config")
+        assert cfg_on.status_code == 200
+        assert cfg_on.json() == {
+            "enabled": True,
+            "client_id": "test-google-client-id.apps.googleusercontent.com",
+        }
+
+        # Reject unverified email claim
+        with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+            mock_verify.return_value = {
+                "iss": "https://accounts.google.com",
+                "sub": "google-sub-unverified",
+                "email": "unverified@gmail.com",
+                "email_verified": False,
+                "name": "Unverified User",
+            }
+            bad = client.post("/api/auth/google", json={"credential": "header.payload.signature"})
+            assert bad.status_code == 401
+
+        # Valid Google Sign-In provisions account, owned profile, cookie, and CSRF token
+        with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+            mock_verify.return_value = {
+                "iss": "https://accounts.google.com",
+                "sub": "google-sub-12345",
+                "email": "GoogleUser@Gmail.com",
+                "email_verified": True,
+                "name": "Nidhi Vekhande",
+            }
+            ok1 = client.post("/api/auth/google", json={"credential": "header.payload.signature1"})
+            assert ok1.status_code == 200
+            body1 = ok1.json()
+            assert body1["authenticated"] is True
+            assert body1["user"]["email"] == "googleuser@gmail.com"
+            assert body1["user"]["display_name"] == "Nidhi Vekhande"
+            assert body1["profile"]["profile_id"] == body1["user"]["user_id"]
+            assert body1["csrf_token"]
+            assert main_mod.settings.session_cookie_name in ok1.cookies
+
+            # Subsequent /api/auth/me works via cookie
+            me = client.get("/api/auth/me")
+            assert me.status_code == 200
+            assert me.json()["user"]["user_id"] == body1["user"]["user_id"]
+
+            # Local password login cannot hijack Google-only account
+            local_try = client.post("/api/auth/login", json={"email": "googleuser@gmail.com", "password": "!google-oauth-only"})
+            assert local_try.status_code == 401
+
+            # Second Google Sign-In with same sub returns the exact same user_id
+            ok2 = client.post("/api/auth/google", json={"credential": "header.payload.signature2"})
+            assert ok2.status_code == 200
+            assert ok2.json()["user"]["user_id"] == body1["user"]["user_id"]
+
+        # Existing local password account cannot be overwritten/merged via Google email match
+        reg_local = _register(client, "localonly@example.com", "LocalStrongPassword123!")
+        assert reg_local.status_code == 200
+        with patch("google.oauth2.id_token.verify_oauth2_token") as mock_verify:
+            mock_verify.return_value = {
+                "iss": "accounts.google.com",
+                "sub": "google-sub-other",
+                "email": "localonly@example.com",
+                "email_verified": True,
+                "name": "Collision Attempt",
+            }
+            conflict = client.post("/api/auth/google", json={"credential": "header.payload.signature3"})
+            assert conflict.status_code == 409

@@ -1,55 +1,84 @@
-# Urban Air Quality Assistant (`VayuMitra`)
+# 🌬️ VayuMitra — Urban Air Quality Assistant
 
-**From AQI Awareness to Personal Air Quality Action Intelligence** — a location-aware, lifestyle-aware GenAI decision-support platform that translates outdoor air quality, weather, and indoor household profiles into practical daily routines, affordable indoor hacks, and measurable impact.
+**From AQI Awareness to Personal Air Quality Action Intelligence** — a full-stack, location-aware, GenAI decision-support platform that translates real-time outdoor air quality, meteorology, and household profiles into actionable daily schedules, physics-grounded indoor air interventions, sustainable lifestyle choices, and quantified environmental/exposure impact.
 
-See [`PROJECT_PLAN.md`](PROJECT_PLAN.md) for the complete problem analysis, research gap matrix, dataset strategy, algorithms, and evaluation methodology.
+---
 
-## Key Capabilities
-- **Official CPCB NAQI & 3-Level Fallback:** Integrates CPCB/OGD India, OpenAQ v3, WAQI, and Open-Meteo (CAMS + meteorology) with explicit `Live`, `Delayed`, `Forecast`, and `Unavailable` freshness badges and never zero-fills missing readings.
-- **ML PM2.5 Forecasting (+1h / +6h / +24h):** Pre-trained XGBoost (`v2.0.0 XGBoost`) causal forecasting artifacts (`ml_artifacts/`) with CAMS-anchored meteorology fallback (`anchored_cams_meteorology_baseline`) when artifacts or history are unavailable.
-- **Smart Indoor Air Quality Advisor:** Single-zone mass-balance ODE model accounting for LPG/biomass cooking, kitchen exhaust, incense/coils, road proximity, and budget tiers (*Free / Low-Cost / Higher Investment*), plus optional token-authenticated ESP32 IoT ingestion (`/api/iot/indoor`).
-- **Personal Exposure & Routine Planner:** Computes deterministic $E_{\text{rel}} = \sum C_i \cdot t_i \cdot f_{\text{activity}} \cdot (1 - \eta_{\text{mask}})$ across family roles and enforces strict geometry + pollution provenance in route assessment.
-- **First-Party Authentication & Transparent Impact Tracker:** Argon2id password hashing (`argon2-cffi`), SHA-256 hashed `HttpOnly` cookie sessions, session-bound `X-CSRF-Token` validation, and ARAI/CEA/IPCC $\text{CO}_2\text{e}$ tracking from user-entered inputs.
-- **Evidence-Grounded Gemini RAG Assistant:** TF-IDF retrieval over curated WHO (2024), CPCB, Thakur & Patel (2023), CEEW, and IPCC documents with relevance thresholding, citation verification, deterministic fallback, and user-isolated caching.
+## 📖 Table of Contents
+- [📌 Project Overview](#-project-overview)
+- [✨ Key Features](#-key-features)
+- [🏗️ System Architecture](#️-system-architecture)
+- [📊 ML Forecasting Benchmarks (`v2.0.0`)](#-ml-forecasting-benchmarks-v200)
+- [🛠️ Technology Stack](#️-technology-stack)
+- [🗄️ Database Schema & Inspection](#️-database-schema--inspection)
+- [📂 Project Structure](#-project-structure)
+- [⚙️ Setup & Deployment Instructions](#️-setup--deployment-instructions)
+- [🔐 Google Sign-In Setup (`GOOGLE_CLIENT_ID`)](#-google-sign-in-setup-google_client_id)
+- [🌐 API Endpoint Reference (`28` Routes)](#-api-endpoint-reference-28-routes)
+- [🧪 Testing & Verification](#-testing--verification)
+- [⚠️ Scientific Scope & Honest Boundaries](#️-scientific-scope--honest-boundaries)
+- [📚 Additional Documentation](#-additional-documentation)
 
-## Quick Start
+---
 
-### 1. Configure `.env`
-Copy `.env.example` to `.env` and set required secrets (`GEMINI_API_KEY`, API keys, and production `ALLOWED_FRONTEND_ORIGINS` / `ALLOWED_HOSTS`). Never commit `.env`.
+## 📌 Project Overview
 
-### 2. Run Backend (FastAPI, Local Development)
-```powershell
-pip install -r backend/requirements-dev.txt
-uvicorn app.main:app --app-dir backend --reload --port 8000
+Standard AQI dashboards tell families *"Today's AQI is 350 — wear an N95 mask"*, leaving critical daily decisions unanswered:
+- **When** is the safest time window to commute or open windows for ventilation?
+- **How much** does LPG vs. biomass cooking, exhaust fans, incense/mosquito coils, or HEPA filtration change indoor PM2.5?
+- **Which actions** actually cut personal exposure vs. $\text{CO}_2\text{e}$ emissions within a household's budget tier?
+
+**VayuMitra** addresses these gaps by combining live multi-provider Indian air quality aggregation, causal XGBoost PM2.5 forecasting (`+1h`, `+6h`, `+24h`), an analytical single-zone indoor mass-balance ODE model, multi-user authentication (Argon2id + Google Sign-In), SQLite WAL persistence, and a source-grounded TF-IDF RAG assistant powered by Google Gemini (with deterministic offline fallback).
+
+---
+
+## ✨ Key Features
+
+- **Official CPCB NAQI & 3-Tier Live Cascade:**
+  - Pools **CPCB / OGD India**, **OpenAQ v3** (per-sensor 6h freshness gate, `ppb` → `µg/m³` conversion, 24h rolling PM mean), **WAQI** (including EPA gaseous `iaqi` inversion), and **Open-Meteo (CAMS + ERA5)**.
+  - Enforces explicit `Live`, `Delayed`, `Forecast`, and `Unavailable` freshness badges and **never zero-fills** missing sensor readings.
+- **ML PM2.5 Forecasting (`+1h` / `+6h` / `+24h`):**
+  - Trained `v2.0.0` `XGBRegressor` delta models on `28` causal features (`backend/app/ml/features.py`) using `xgboost-cpu==3.4.1`, with transparent identity tracking (`XGBoost` vs. `anchored_cams_meteorology_baseline` fallback).
+- **Analytical Indoor Air Quality Physics Advisor:**
+  - Single-zone mass-balance ODE model ($dC_{\text{in}}/dt = P\lambda C_{\text{out}} + S/V - (\lambda + k_{\text{dep}} + k_{\text{filter}})C_{\text{in}}$) accounting for cooking fuel, kitchen exhaust, incense/coils, road proximity, rated purifier CADR, and budget tiers (*Free / Low-Cost / Higher Investment*), clearly separating measured IoT sensor readings from modeled 1h scenario predictions.
+- **Personal Exposure, Route Comparison & Routine Planner:**
+  - Multi-member household schedule optimizer computing relative exposure ($E_{\text{rel}} = \sum C_i \cdot t_i \cdot f_{\text{activity}} \cdot (1 - \eta_{\text{mask}})$) and strict provenance-gated route comparisons.
+- **Multi-User Authentication & Google Sign-In:**
+  - First-party **Argon2id** password hashing (`argon2-cffi`), **Google Identity Services** ID token verification (`POST /api/auth/google` via `google.oauth2.id_token`), SHA-256 hashed server session tokens in `HttpOnly` cookies, session-bound `X-CSRF-Token` validation, and strict per-user profile/impact ownership isolation.
+- **Transparent Impact Tracker & Community Reports:**
+  - Starts blank (`--`) until user-logged actions exist and tracks avoided $\text{CO}_2\text{e}$ (`kg/week` using ARAI/CEA/IPCC factors) alongside mitigated exposure-hours, plus city-level community hotspot reporting.
+- **Evidence-Grounded RAG Assistant:**
+  - TF-IDF cosine + keyword topic boost retriever over `10` curated WHO (2024), CPCB, CEEW, Thakur & Patel (2023), and IPCC documents with user/location/IoT-scoped response caching and deterministic fallback when Gemini is unavailable.
+- **Hierarchical India Location Picker & Map:**
+  - Interactive Leaflet + OpenStreetMap/Google tile map with 6-digit India Post pincode lookup, 6-level cascading India selector (`Country → State → District → Taluka → Area → Pincode`), GPS auto-detection, and Nominatim search.
+
+---
+
+## 🏗️ System Architecture
+
+```mermaid
+flowchart LR
+    Browser["User Browser - React 19 + Vite SPA"] -->|Port 80 HTTP| Nginx["web Container - nginx:1.27-alpine"]
+
+    subgraph DockerNet["Docker Compose Network"]
+        Nginx -->|"Static SPA / and /assets/"| StaticSPA["React Bundle /usr/share/nginx/html"]
+        Nginx -->|"Reverse Proxy /api/* (20r/s burst 30)"| Backend["backend Container - FastAPI + Uvicorn :8000"]
+    end
+
+    Backend -->|"SQLAlchemy ORM + WAL"| SQLite["Persistent Volume ./data/urban_aq.db"]
+    Backend -->|"Read-Only Joblib + Metrics"| ML["Volume ./ml_artifacts:ro - XGBoost CPU 3.4.1"]
+    Backend -->|"L1 TTLCache + Optional L2"| Redis["Optional Redis Cache"]
+    Backend -->|"Live AQI + Weather + Geocode"| APIs["CPCB OGD · OpenAQ v3 · WAQI · Open-Meteo · India Post"]
+    Backend -->|"Verified ID Tokens + Grounded Chat"| Google["Google OAuth2 + Gemini API"]
 ```
 
-### 3. Run Backend Tests
-```powershell
-cd backend
-pytest -v tests/
-```
+---
 
-### 4. Run Frontend (React + Vite + Tailwind)
-```powershell
-npm --prefix frontend ci
-npm --prefix frontend run build
-npm --prefix frontend run dev
-```
+## 📊 ML Forecasting Benchmarks (`v2.0.0`)
 
-### 5. Docker Compose Deployment (Linux Containers)
-- Backend container (`backend/Dockerfile`) uses `python:3.12-slim`, installs `libgomp1` for XGBoost/scikit-learn, runs as non-root `appuser`, installs runtime dependencies from `backend/requirements.txt` (excluding `pytest`), persists SQLite in `./data:/app/data`, mounts `./ml_artifacts:/app/ml_artifacts:ro`, and defaults `UVICORN_WORKERS=1` for SQLite safety.
-- Web container (`frontend/Dockerfile`) builds the Vite SPA with relative `/api/*` paths and serves it behind Nginx (`nginx/nginx.conf`).
-- **Important HTTPS vs. Local HTTP Cookie Note:** In production over HTTPS, set `APP_ENV=production` and `SESSION_COOKIE_SECURE=true`. When testing `docker compose` locally over plain `http://localhost`, keep `SESSION_COOKIE_SECURE=false` so browsers accept the `HttpOnly` session cookie.
-```bash
-cp .env.example .env
-docker compose up --build -d
-```
-
-## ML Forecasting Benchmark Results (`v2.0.0`)
-
-All reported metrics below match [`ml_artifacts/forecaster_metrics.json`](ml_artifacts/forecaster_metrics.json) directly:
-- **Dataset & Provenance:** `177,240` usable hourly rows (`25,320` per city; `177,576` raw rows minus `336` edge NaN rows) spanning `2024-01-02 00:00:00` to `2026-11-21 23:00:00` IST across 7 Indian cities (`delhi`, `mumbai`, `pune`, `bengaluru`, `nashik`, `thane`, `vasind`), built from Open-Meteo CAMS Air Quality Archive (`pm2_5`) and ERA5 Meteorological Reanalysis grids (`28` causal features; modeled grid archive, not physical CPCB station sensors).
-- **Split:** `70%` Train (`124,067`) / `15%` Validation (`26,587`) / `15%` Chronological Test (`26,586`) + 7-City Leave-One-City-Out (`LOCO`).
+All numbers below match [`ml_artifacts/forecaster_metrics.json`](ml_artifacts/forecaster_metrics.json) verbatim:
+- **Dataset & Provenance:** `177,240` usable hourly rows (`25,320` per city; `177,576` raw minus `336` lag-window edge NaNs) spanning `2024-01-02 00:00:00` to `2026-11-21 23:00:00` IST across 7 Indian cities (`delhi`, `mumbai`, `pune`, `bengaluru`, `nashik`, `thane`, `vasind`), built from Open-Meteo CAMS Air Quality Archive (`pm2_5`) and ERA5 Meteorological Reanalysis grids (`28` causal features).
+- **Split:** `70%` Train (`124,067`) / `15%` Validation (`26,587`) / `15%` Chronological Held-Out Test (`26,586`) + 7-City Leave-One-City-Out (`LOCO`).
 
 ### Chronological Held-Out Test Set (`n = 26,586`, Delta Formulation)
 
@@ -83,16 +112,185 @@ All reported metrics below match [`ml_artifacts/forecaster_metrics.json`](ml_art
 </details>
 
 ### Regenerating the Training Dataset & Artifacts
-
-`data/processed/` is gitignored because the multi-city hourly CSV (`outdoor_7cities_multiyear_hourly.csv`, ~9.3 MB) is reproducible from Open-Meteo's public CAMS Air Quality Archive and ERA5 Historical Weather APIs:
-
+`data/processed/` is gitignored because `outdoor_7cities_multiyear_hourly.csv` (~9.3 MB) is reproducible from Open-Meteo's public CAMS & ERA5 APIs:
 ```powershell
 cd backend
 python -m app.ml.train_forecaster
 ```
-
-- When `data/processed/outdoor_7cities_multiyear_hourly.csv` is not present on disk, [`train_and_save()`](backend/app/ml/train_forecaster.py) calls `fetch_city_history()` for all 7 configured cities from `2024-01-01` through `UTC today - 4 days`, caches the combined dataset at `data/processed/outdoor_7cities_multiyear_hourly.csv`, trains and validates the `+1h`, `+6h`, and `+24h` models, and writes `ml_artifacts/pm25_forecaster.joblib` and `ml_artifacts/forecaster_metrics.json`.
-- To force a fresh API re-download when a cached CSV already exists locally, run:
+To force a fresh API re-download when a cached CSV already exists locally:
 ```powershell
 python -c "from app.ml.train_forecaster import train_and_save; train_and_save(use_cached_csv=False)"
 ```
+
+---
+
+## 🛠️ Technology Stack
+
+### **Frontend**
+- **React 19** & **Vite 6**: Component UI and fast production bundling
+- **Tailwind CSS v4**: Utility-first responsive dark UI
+- **Leaflet & React-Leaflet**: Interactive pollution station & corridor maps
+- **Recharts**: 24h/7d/30d history, 48h CAMS curve, and 2023–2026 YTD trend visualizations
+- **Google Identity Services (GIS)**: Dynamic client-side Google Sign-In widget
+
+### **Backend & AI/ML**
+- **Python 3.12** & **FastAPI + Uvicorn**: Async API server with middleware rate limiting & security headers
+- **XGBoost (`xgboost-cpu==3.4.1`)**, **scikit-learn**, **pandas**, **numpy**, **scipy**, **joblib**: Causal forecasting & TF-IDF RAG retrieval
+- **Google Gemini SDK (`google-genai`)** & **Google Auth (`google-auth`)**: Grounded LLM chat & ID-token verification
+
+### **Database, Caching & DevOps**
+- **SQLite (WAL mode)** via **SQLAlchemy**: Zero-config persistent storage (`data/urban_aq.db`) with PostgreSQL URL support
+- **cachetools (L1)** + **Redis (optional L2)**: Async multi-tier response caching
+- **argon2-cffi**: Memory-hard Argon2id password hashing + SHA-256 session tokens + CSRF protection
+- **Docker & Docker Compose + Nginx (`1.27-alpine`)**: Production multi-container runtime
+
+---
+
+## 🗄️ Database Schema & Inspection
+
+`data/urban_aq.db` runs in `WAL` mode (`PRAGMA foreign_keys=ON`, `journal_mode=WAL`) across **8 tables**:
+`users`, `sessions`, `auth_rate_limits`, `household_profiles`, `action_logs`, `community_reports`, `iot_indoor_readings`, and `historical_observations`.
+
+### Quick Stepwise Inspection
+* **VS Code / Antigravity GUI:** Install the **SQLite Viewer** extension (`Ctrl+Shift+X`) and open [`data/urban_aq.db`](data/urban_aq.db) directly from the Explorer sidebar.
+* **Docker CLI (no extra install required):**
+  ```powershell
+  # List tables and row counts
+  docker compose exec backend python -c "import sqlite3; c=sqlite3.connect('/app/data/urban_aq.db'); print([(r[1], c.execute(f'SELECT COUNT(*) FROM {r[1]}').fetchone()[0]) for r in c.execute('PRAGMA table_list').fetchall() if r[0]=='main' and not r[1].startswith('sqlite_')])"
+
+  # Inspect users table
+  docker compose exec backend python -c "import sqlite3; c=sqlite3.connect('/app/data/urban_aq.db'); print('\n'.join(str(r) for r in c.execute('SELECT id, email, display_name, auth_provider, created_at FROM users').fetchall()))"
+  ```
+
+---
+
+## 📂 Project Structure
+
+```text
+Urban-Air-Quality-Assistant/
+├── .env.example                            # Environment variable template (API keys, auth, Google Sign-In)
+├── .dockerignore                           # Excludes .env, .venv, tests, local wheels, DBs from Docker context
+├── docker-compose.yml                      # Multi-container backend (:8000) + Nginx web (:80) orchestration
+├── PROJECT_PLAN.md                         # Problem statement, datasets & research methodology
+├── PROJECT_TECHNICAL_HANDOFF.md            # Evidence-based codebase audit & reviewer handoff
+├── DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md # Detailed Mermaid diagrams, Docker, SQLite & WSL2 Kali guide
+├── backend/
+│   ├── Dockerfile                          # python:3.12-slim + libgomp1 + xgboost-cpu + non-root appuser
+│   ├── requirements.txt                    # Production dependencies (16 packages, excludes pytest)
+│   ├── requirements-dev.txt                # Development dependencies (+ pytest)
+│   ├── app/
+│   │   ├── main.py                         # FastAPI entrypoint, security middleware & 28 HTTP endpoints
+│   │   ├── auth.py                         # Argon2id, SHA-256 sessions, CSRF & Google ID token verification
+│   │   ├── config.py                       # 7 preset CityConfigs & Pydantic Settings
+│   │   ├── schemas.py                      # Pydantic v2 request/response contracts
+│   │   ├── cache.py / rate_limit.py        # L1/L2 Redis cache, cooldown reconnect & IP rate limiter
+│   │   ├── circuit_breaker.py / http_pool.py
+│   │   ├── location_hierarchy.py           # India hierarchy + India Post pincode & Nominatim lookup
+│   │   ├── data_providers/                 # aggregator, openaq, cpcb_ogd, waqi, open_meteo, validator
+│   │   ├── db/database.py                  # SQLAlchemy 8-table schema, WAL mode & additive migrations
+│   │   ├── engines/                        # naqi, indoor_advisor, exposure, routine_planner, route_scorer, impact, sustainability
+│   │   ├── ml/                             # features, predictor, train_forecaster, indoor_model
+│   │   └── rag/                            # assistant, retriever, knowledge_base/scientific_corpus.json
+│   └── tests/                              # 11 pytest suites (83 tests total)
+├── frontend/
+│   ├── Dockerfile                          # Multi-stage node:22-alpine build -> nginx:1.27-alpine
+│   └── src/
+│       ├── App.jsx / api.js                # Root 7-tab app & CSRF-aware API client
+│       ├── context/AuthContext.jsx         # Auth & Google Sign-In state provider
+│       ├── components/                     # Dashboard, Indoor, Routine, Sustainable, Impact, Chat, Community, AuthPanel, LocationPicker, AirQualityMap
+│       └── utils/                          # Helper modules + Node test suites
+├── ml_artifacts/                           # Pre-trained pm25_forecaster.joblib & forecaster_metrics.json
+└── nginx/nginx.conf                        # Reverse proxy (/api/ -> backend:8000) & SPA fallback
+```
+
+---
+
+## ⚙️ Setup & Deployment Instructions
+
+### Option 1 — Docker Compose (Recommended Production-Like Run)
+1. **Configure `.env`:**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   Fill in your API keys (`GEMINI_API_KEY`, `OPENAQ_API_KEY`, `WAQI_API_KEY`, `DATA_GOV_IN_API_KEY`, and optional `GOOGLE_CLIENT_ID`). Keep `SESSION_COOKIE_SECURE=false` for local HTTP `http://localhost` testing (`true` on HTTPS production).
+2. **Build and Start Containers:**
+   ```powershell
+   docker compose up -d --build --wait
+   ```
+   > If BuildKit hits an `x509` Hub metadata error behind a proxy, run `docker buildx use default`, pull base images first (`docker pull python:3.12-slim`, `docker pull node:22-alpine`, `docker pull nginx:1.27-alpine`), then rerun `docker compose up -d --build --wait`.
+3. **Open the App:**
+   - Web UI: `http://localhost`
+   - Backend health JSON: `http://localhost/api/health`
+
+### Option 2 — Local Development (Backend + Frontend)
+1. **Install & Run Backend:**
+   ```powershell
+   pip install -r backend/requirements-dev.txt
+   uvicorn app.main:app --app-dir backend --reload --port 8000
+   ```
+2. **Install & Run Frontend:**
+   ```powershell
+   npm --prefix frontend ci
+   npm --prefix frontend run dev
+   ```
+   Open `http://localhost:5173`.
+
+---
+
+## 🔐 Google Sign-In Setup (`GOOGLE_CLIENT_ID`)
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services → Credentials → Create Credentials → OAuth client ID** (**Web application**).
+2. Add `http://localhost` (Docker) and `http://localhost:5173` (Vite dev) under **Authorized JavaScript origins**.
+3. Add `GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com` to `.env`.
+4. Reload the backend container (no image rebuild required):
+   ```powershell
+   docker compose up -d --no-build --force-recreate backend
+   ```
+
+---
+
+## 🌐 API Endpoint Reference (`28` Routes)
+
+| Domain | Endpoints | Auth / Access |
+| :--- | :--- | :--- |
+| **Authentication** | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/google/config`, `POST /api/auth/google`, `POST /api/auth/logout`, `GET /api/auth/me` | Public auth + 15m rate limit; `logout` requires Cookie + `X-CSRF-Token` |
+| **Health & ML Metrics** | `GET /api/health`, `GET /api/ml/metrics`, `GET /api/cities` | Public |
+| **Locations** | `GET /api/locations/hierarchy`, `GET /api/locations/pincode/{pincode}`, `GET /api/locations/resolve`, `GET /api/geocode` | Public |
+| **Air Quality** | `GET /api/air-quality/{city_id}`, `GET /api/air-quality/coords`, `GET /api/air-quality/history`, `GET /api/air-quality/monthly-trends` | Public (per-IP rate limit) |
+| **Profiles & Impact** | `GET /api/profile/{profile_id}`, `PUT /api/profile/{profile_id}`, `GET /api/impact/{profile_id}`, `POST /api/impact/log`, `DELETE /api/impact/{profile_id}` | Authenticated Cookie + Owner (`+ X-CSRF-Token` on mutations) |
+| **Planning, Chat & Routes** | `POST /api/action-plan`, `POST /api/routes/compare`, `POST /api/chat` | Public / session-aware (`_resolve_aq` + rate limit) |
+| **Community & IoT** | `GET /api/community/{city_id}`, `POST /api/community`, `POST /api/iot/indoor` | `POST /api/community`: Cookie + CSRF; `POST /api/iot/indoor`: `ENABLE_IOT_INGESTION` + token or owner |
+
+---
+
+## 🧪 Testing & Verification
+
+```powershell
+# Backend test suite (11 files, 83 tests)
+cd backend
+python -m pytest -q tests/
+
+# Frontend production bundle check
+npm --prefix frontend run build
+```
+
+Verified on `2026-12-05`:
+- **Backend `pytest`:** `83 passed, 4 warnings in 35.48s` (`clean_py312_venv`, Python `3.12.4`).
+- **Frontend `vite build`:** `2051 modules transformed`, clean bundle.
+- **Docker Compose live stack:** `backend` and `web` healthy on ports `8000` / `80`, `xgboost-cpu==3.4.1` verified loading `[1, 6, 24]` horizons in-container.
+
+---
+
+## ⚠️ Scientific Scope & Honest Boundaries
+
+- **Outdoor Forecaster:** Trained and evaluated on smooth **Open-Meteo CAMS / ERA5 reanalysis** grids, not noisy street-level CPCB stations; extreme out-of-distribution Delhi winter smog at `+24h` LOCO trails persistence (`9.60` vs `9.55` mean MAE).
+- **Indoor Estimator:** Analytical mass-balance ODE conservation is exact, while residential default parameters (`V = 120 m³`, `k_dep = 0.40 h⁻¹`, penetration/source terms) remain scenario estimates (`±30%`) until calibrated against paired physical home sensor telemetry.
+- **Road-Network Routing:** Explicit routing providers (`OSRM` / `OpenRouteService`) remain gated unless configured via `ROUTING_PROVIDER` in `.env`.
+
+---
+
+## 📚 Additional Documentation
+
+- [`PROJECT_PLAN.md`](PROJECT_PLAN.md) — Problem decomposition, dataset strategy, and evaluation plan.
+- [`PROJECT_TECHNICAL_HANDOFF.md`](PROJECT_TECHNICAL_HANDOFF.md) — Full architectural, mathematical, and reviewer audit report.
+- [`DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md`](DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md) — Detailed Mermaid architecture, auth sequence, ER diagrams, SQLite queries, and Kali WSL2 reference.

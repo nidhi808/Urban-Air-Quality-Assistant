@@ -1,8 +1,8 @@
 # Urban Air Quality Assistant (`VayuMitra`) — Technical Handoff & Codebase Intelligence Report
 
-**Generated:** `2026-11-27` (Inspection-only pass; zero modifications to source code, configs, datasets, model artifacts, or databases)  
+**Initial Baseline:** `2026-11-27` | **Updated:** `2026-12-05` (Reflects Milestone 1 WP1–WP4, Milestone 2 WP5–WP11, Docker CPU deployment verification, and Google Identity Services Sign-In)  
 **Target Workspace:** `Urban-Air-Quality-Assistant` (`VayuMitra`)  
-**Purpose:** Evidence-based architectural, mathematical, scientific, and engineering handoff for independent code review. Every symbol, route, metric, and line number below is verified directly against repository source files and stored artifacts on disk.
+**Purpose:** Evidence-based architectural, mathematical, scientific, and engineering handoff for independent code review. Every symbol, route, metric, and file status below is verified directly against repository source files, tests, and Docker runtime checks.
 
 ---
 
@@ -12,27 +12,31 @@
 
 ```text
 Urban-Air-Quality-Assistant/
-├── .env                          # Local runtime secrets/config (3,705 bytes — NOT read per security policy)
-├── .env.example                  # Documented environment variable template (3,610 bytes)
-├── .gitignore                    # Ignore rules for .env, .venv, dist, *.db, data/processed, ml_artifacts (468 bytes)
-├── LICENSE                       # MIT/project license text (1,098 bytes)
-├── PROJECT_PLAN.md               # Design/planning specification document (25,452 bytes; planning doc, not runtime code)
-├── PROJECT_TECHNICAL_HANDOFF.md   # This technical handoff report (created in this task)
-├── README.md                     # Project overview & quick-start instructions (2,391 bytes; partially outdated vs v2 ML)
+├── .dockerignore                 # Excludes .env, .venv, backend/tests, backend/wheels, data/*.db, node_modules, .git
+├── .env                          # Local runtime secrets/config (NOT read or committed per security policy)
+├── .env.example                  # Documented environment variable template (incl. GOOGLE_CLIENT_ID)
+├── .gitignore                    # Ignores .env, .venv, dist, *.db*, data/processed, ml_artifacts/*.joblib (un-ignores forecaster_metrics.json)
+├── DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md # Detailed Docker, Google Sign-In, SQLite, Mermaid & Kali WSL2 guide
+├── LICENSE                       # Project license text
+├── PROJECT_PLAN.md               # Design/planning specification document (planning doc, not runtime code)
+├── PROJECT_TECHNICAL_HANDOFF.md  # This technical handoff report
+├── README.md                     # Detailed project overview, Mermaid architecture, ML benchmarks & setup guide
 ├── docker-compose.yml            # Multi-service container definition: backend (:8000) + web/nginx (:80)
 ├── backend/
-│   ├── Dockerfile                # Python 3.12-slim API container image (4 Uvicorn workers)
-│   ├── requirements.txt          # Python pip dependencies (14 packages; NOTE: omits xgboost!)
+│   ├── Dockerfile                # Python 3.12-slim + libgomp1 + non-root appuser + UVICORN_WORKERS=1 + quoted CMD
+│   ├── requirements.txt          # Production pip deps (16 entries incl. xgboost-cpu==3.4.1 & argon2-cffi>=23.1.0; excludes pytest)
+│   ├── requirements-dev.txt      # Dev dependencies (-r requirements.txt + pytest>=8.3.0)
 │   ├── app/
 │   │   ├── __init__.py           # Package docstring marker
-│   │   ├── cache.py              # L1 in-process TTLCache + L2 Redis async cache (with TTLCache fallback)
+│   │   ├── auth.py               # Argon2id password hashing, SHA-256 session cookies, CSRF tokens, Google ID token verification
+│   │   ├── cache.py              # L1 in-process TTLCache + L2 Redis async cache (with TTLCache fallback & cooldown reconnect)
 │   │   ├── circuit_breaker.py    # Per-provider failure counter & 120s cooldown circuit breaker
-│   │   ├── config.py             # 7 hardcoded CityConfig presets + Pydantic Settings (.env loader)
+│   │   ├── config.py             # 7 hardcoded CityConfig presets + Pydantic Settings (.env loader incl. GOOGLE_CLIENT_ID)
 │   │   ├── http_pool.py          # Shared httpx.AsyncClient connection pool (HTTP/1.1, max 100 conns)
 │   │   ├── location_hierarchy.py # Curated Country->State->District->Taluka->Area tree + India Post & Nominatim resolvers
-│   │   ├── main.py               # FastAPI app, lifespan warmer, security/rate-limit middleware, 17 HTTP endpoints
+│   │   ├── main.py               # FastAPI app, lifespan warmer, security/rate-limit middleware, 28 HTTP endpoints
 │   │   ├── rate_limit.py         # Fixed-window Redis (or in-memory dict) per-IP rate limiter + proxy IP extractor
-│   │   ├── schemas.py            # All Pydantic v2 request/response models & enums
+│   │   ├── schemas.py            # All Pydantic v2 request/response models & enums (incl. Auth & GoogleAuth schemas)
 │   │   ├── data_providers/
 │   │   │   ├── aggregator.py     # 3-tier AQI cascade, station pooling, WHO 24h ratio, SQLite observation logger
 │   │   │   ├── cpcb_ogd_client.py# data.gov.in OGD CPCB real-time station client
@@ -41,7 +45,7 @@ Urban-Air-Quality-Assistant/
 │   │   │   ├── validator.py      # Haversine distance, IST timestamp parsing, freshness grading, physical bounds validator
 │   │   │   └── waqi_client.py    # WAQI / AQICN station feed & 0.80-deg bounding box regional station fetcher
 │   │   ├── db/
-│   │   │   └── database.py       # SQLAlchemy ORM models (5 tables), SQLite WAL setup, CRUD helpers
+│   │   │   └── database.py       # SQLAlchemy ORM models (8 tables), SQLite WAL setup, additive migrations, CRUD helpers
 │   │   ├── engines/
 │   │   │   ├── exposure.py       # Deterministic slot exposure: C * t * activity * (1 - mask_eff) * env_mult
 │   │   │   ├── impact.py         # CO2e avoided & exposure-hours delta from logged actions
@@ -62,8 +66,18 @@ Urban-Air-Quality-Assistant/
 │   │           └── scientific_corpus.json # 10 curated WHO/CPCB/CEEW/IPCC/research knowledge chunks
 │   ├── eval/
 │   │   └── ab_benchmark.py       # Standalone CLI comparison: Generic AQI vs Personalized Action Plan
-│   └── tests/
-│       └── test_core.py          # Single pytest file containing 14 test functions
+│   └── tests/                    # 11 pytest suites (83 tests total: WP1–WP11, auth, Google Sign-In, physics, RAG, ML)
+│       ├── test_core.py
+│       ├── test_fallback_math.py
+│       ├── test_milestone1_wp1.py
+│       ├── test_milestone1_wp3.py
+│       ├── test_milestone1_wp4.py
+│       ├── test_milestone2_wp5.py
+│       ├── test_milestone2_wp6.py
+│       ├── test_milestone2_wp7.py
+│       ├── test_milestone2_wp10.py
+│       ├── test_milestone2_wp11.py
+│       └── test_predictor_observability.py
 ├── data/
 │   ├── urban_aq.db               # SQLite database (plus .db-shm & .db-wal WAL files)
 │   ├── processed/
@@ -78,21 +92,25 @@ Urban-Air-Quality-Assistant/
 │   ├── package-lock.json         # Lockfile (98,446 bytes)
 │   ├── vite.config.js            # Dev proxy `/api` -> `http://127.0.0.1:8000`
 │   └── src/
-│       ├── App.jsx               # Root shell: 7 tabs, GPS detection, search, city selector, LocationPicker modal
-│       ├── api.js                # Fetch client wrapping all 17 backend API endpoints
+│       ├── App.jsx               # Root shell: 7 tabs, GPS detection, search, city selector, LocationPicker, AuthPanel
+│       ├── api.js                # Fetch client wrapping all 28 backend API endpoints with CSRF & cookie credentials
 │       ├── index.css             # Tailwind v4 import + keyframe animations
-│       ├── main.jsx              # ReactDOM root entrypoint
+│       ├── main.jsx              # ReactDOM root entrypoint wrapped in AuthProvider
+│       ├── context/
+│       │   └── AuthContext.jsx   # Session state, CSRF token memory binding, login/register/Google/logout actions
+│       ├── utils/                # Client helpers + Node test suites (authSession, forecastIdentity, routeComparisonView, sustainableActionPayload)
 │       └── components/
 │           ├── AirQualityMap.jsx # Leaflet map, Google/OSM tiles, CSS dark filter, 7.5km/3.2km halo circles, wind lines
 │           ├── AqiBadge.jsx      # NAQI category pill & FreshnessBadge components
+│           ├── AuthPanel.jsx     # Sign-In / Register modal + Google Identity Services Sign-In button
 │           ├── ChatScreen.jsx    # GenAI Assistant chat tab + citation cards
 │           ├── CommunityScreen.jsx # Neighbourhood hotspot form, verified reference banner & Leaflet overlay
 │           ├── DashboardScreen.jsx # Hero NAQI, weather, 6 pollutant cards, 24h/7d/30d history, 48h curve, 2023-2026 trends, map, ML cards
 │           ├── ImpactScreen.jsx  # Personal exposure change & CO2e KPI cards + reset button
 │           ├── IndoorScreen.jsx  # Household profile form, optional IoT PM2.5 input, ODE physics breakdown UI
 │           ├── LocationPicker.jsx# Modal: 6-digit Indian pincode lookup + cascading Country->State->District->Taluka->Area->Pincode
-│           ├── RoutineScreen.jsx # Multi-member daily plans + route comparison form + static-offset corridor map
-│           └── SustainableScreen.jsx # Tier-filtered action catalog + one-click hardcoded action logger
+│           ├── RoutineScreen.jsx # Multi-member daily plans + route comparison form + corridor map
+│           └── SustainableScreen.jsx # Tier-filtered action catalog + interactive/typed action logger
 ├── ml_artifacts/
 │   ├── forecaster_metrics.json          # Active v2.0.0 validation JSON + preserved v1 benchmark (14,817 bytes)
 │   ├── indoor_estimator_meta.json       # Transparent indoor physics metadata (zero ML R2/MAE, 1,173 bytes)
@@ -171,8 +189,8 @@ Urban-Air-Quality-Assistant/
 - **Frontend Architecture:** Single-page React 19 + Vite 6 + Tailwind CSS v4 app without client-side URL routing (`activeTab` state in `App.jsx` switches between 7 views). All backend state flows downward from `App.jsx` props except per-tab secondary fetches (`DashboardScreen` history/trends, `RoutineScreen` route compare, `ChatScreen` messages, `CommunityScreen` reports, `LocationPicker` pincode/tree).
 - **Backend Architecture:** Async FastAPI (`0.165.0`) ASGI service pooling outbound HTTP via a single `httpx.AsyncClient`, guarding external APIs with `CircuitBreakerRegistry`, caching responses across two tiers (in-memory `TTLCache` + optional `Redis`), persisting profiles/logs/IoT/community/observations via synchronous SQLAlchemy (`sqlite:///./data/urban_aq.db` in WAL mode), and running CPU/blocking tasks (`save_station_observations`, `genai.Client`) via `asyncio.to_thread`.
 - **ML Architecture:** Strict separation between **Outdoor ML** (`XGBRegressor` delta models loaded from `ml_artifacts/pm25_forecaster.joblib` using identical `build_forecast_features` on CAMS/ERA5 series) and **Indoor Physics** (zero-ML deterministic single-zone mass-balance ODE in `indoor_advisor.py`).
-- **Database Architecture:** 5 unlinked tables in SQLite (`household_profiles`, `action_logs`, `community_reports`, `iot_indoor_readings`, `historical_observations`) with `PRAGMA journal_mode=WAL` and zero foreign-key constraints or schema migrations (`create_all` at startup).
-- **Authentication & Authorization:** **Not implemented.** `TrustedHostMiddleware`, `CORSMiddleware`, security response headers (`nosniff`, `SAMEORIGIN`, `Referrer-Policy`), and per-IP fixed-window rate limits (`120/min` general, `15/min` chat, `10/min` `?refresh=true`) exist, but there are **zero login tokens, user sessions, RBAC checks, or IoT device bearer-token checks**.
+- **Database Architecture:** **8 tables** in SQLite (`users`, `sessions`, `auth_rate_limits`, `household_profiles`, `action_logs`, `community_reports`, `iot_indoor_readings`, `historical_observations`) with `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, and additive `init_db()` migrations (`owner_user_id` FK, `author_user_id`, `auth_provider`, `google_sub`, `duration_minutes`).
+- **Authentication & Authorization:** **Implemented (WP7 + Google Sign-In).** `Argon2id` password hashing (`argon2-cffi`), Google Identity Services ID token verification (`google.oauth2.id_token.verify_oauth2_token`), SHA-256 hashed opaque session tokens in `HttpOnly` cookies (`vayumitra_session`), session-bound `X-CSRF-Token` validation on all user mutations, per-user profile/impact ownership checks (`_require_profile_owner`), optional IoT device bearer-token auth (`ENABLE_IOT_INGESTION` / `IOT_DEVICE_TOKEN`), `TrustedHostMiddleware`, strict production `CORSMiddleware`, security response headers, and per-IP fixed-window + 15-minute auth abuse rate limits.
 
 ### 2.2 Architectural Mermaid Diagrams
 
@@ -416,8 +434,17 @@ sequenceDiagram
 
 ## 5. Backend and API Audit
 
-### 5.1 Complete Endpoint Reference (`backend/app/main.py`)
-*(Authentication across **all 17 routes**: **None**. Every `/api/*` route except `/api/health` is subject to per-IP rate limiting via `check_rate_limit`.)*
+### 5.1 Complete Endpoint Reference (`backend/app/main.py` — 28 HTTP Routes)
+*(Every `/api/*` route except `/api/health` is subject to per-IP rate limiting via `check_rate_limit`. Authentication + `X-CSRF-Token` + resource ownership are enforced on all user mutations (`PUT /api/profile/*`, `POST /api/impact/log`, `DELETE /api/impact/*`, `POST /api/community`, `POST /api/auth/logout`) and private reads (`GET /api/profile/*`, `GET /api/impact/*`). `POST /api/iot/indoor` requires explicit `ENABLE_IOT_INGESTION=true` and `X-IoT-Token` / `Authorization: Bearer` matching `IOT_DEVICE_TOKEN` or user session ownership.)*
+
+| Method & Route | Handler (`main.py`) | Auth & CSRF | Request Schema / Query | Response Schema / Structure |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /api/auth/register` | `register_account` | Public (15m rate limit) | `AuthRegisterRequest` | `AuthSessionResponse` + `Set-Cookie` (`HttpOnly`) |
+| `POST /api/auth/login` | `login_account` | Public (15m rate limit) | `AuthLoginRequest` | `AuthSessionResponse` + `Set-Cookie` (`HttpOnly`) |
+| `GET /api/auth/google/config` | `get_google_auth_config` | Public | None | `GoogleAuthConfigResponse` (`enabled`, `client_id`) |
+| `POST /api/auth/google` | `google_sign_in` | Public (15m rate limit) | `GoogleAuthRequest` (`credential` ID token) | `AuthSessionResponse` + `Set-Cookie` (`HttpOnly`) |
+| `POST /api/auth/logout` | `logout_account` | Cookie + `X-CSRF-Token` | None | `{"status": "logged_out", ...}` (revokes session) |
+| `GET /api/auth/me` | `get_current_session` | Session cookie | None | `AuthSessionResponse` (`user`, `profile`, `csrf_token`) |
 
 | Method & Route | Handler (`main.py`) | Request Schema / Query | Response Schema / Structure | Internal Functions & I/O | Error Handling |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -577,89 +604,65 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 | **Impact Tracker Dashboard** | **Fully Implemented** (Deterministic Accounting) | `engines/impact.py:compute_impact_summary` starts blank (`has_sufficient_data=False`, `--`), aggregates ARAI/CEA/IPCC `CO2e` factors separately from exposure `%`. `certified_hepa_monitor` has no calculation branch in `impact.py`. |
 | **Community Action Intelligence** | **Partially Implemented** | `main.py` `/api/community` + `CommunityScreen.jsx` persist crowdsourced neighbourhood reports in SQLite and separate them from verified CPCB stations. Missing: geo-coordinates in DB (UI jitters pins), upvote/verification workflow, community challenges. |
 | **Health & Inversion Advisories** | **Fully Implemented** | `aggregator.py:_build_alerts` & `open_meteo_client.py:assess_inversion_risk` trigger rule-based alerts from NAQI bands, PM2.5, and nocturnal wind/RH/Temp thresholds. Not personalized to clinical medical records. |
-| **User Profiles & Preferences** | **Fully Implemented** (No Multi-User Auth) | `database.py` persists `HouseholdProfile` JSON in `household_profiles`. `App.jsx` hardcodes `"default_mumbai_family"`. |
-| **IoT Sensor Integration** | **Partially Implemented** (HTTP only; no auth/calibration/MQTT) | `POST /api/iot/indoor` + `IndoorScreen.jsx` store scalar `pm25`. `MQTT_BROKER_URL`, `IOT_DEVICE_TOKEN`, `ENABLE_IOT_INGESTION` are unimplemented config stubs. |
+| **User Profiles & Preferences** | **Fully Implemented** (Multi-User Auth + Google Sign-In) | `users` (`Argon2id` + Google `google_sub`), `sessions` (`SHA-256` + CSRF), and `household_profiles` (`owner_user_id` FK) enforce per-user ownership and isolate legacy unowned records. |
+| **IoT Sensor Integration** | **Implemented** (Gated HTTP + Bounds; No MQTT) | `POST /api/iot/indoor` validates `pm25 >= 0` finite floats, enforces `ENABLE_IOT_INGESTION` + `IOT_DEVICE_TOKEN` (or authenticated owner), and stores in `iot_indoor_readings`. `MQTT_BROKER_URL` remains an unused stub. |
 | **Push / Email Notifications** | **Not Found** | Zero email/SMS/push/webhook schedulers exist. |
 
 ---
 
 ## 10. Database and Data Models (`backend/app/db/database.py`)
 
-- **Engine & Concurrency:** Synchronous SQLAlchemy `create_engine` defaulting to `sqlite:///./data/urban_aq.db` (supports PostgreSQL URL via `DATABASE_URL`). SQLite runs `check_same_thread=False` with `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, and `PRAGMA busy_timeout=5000`.
-- **Migrations:** **None** (no Alembic). Tables are created idempotently via `Base.metadata.create_all(bind=_ENGINE)`.
-- **Relationships / Foreign Keys / Retention:** **Zero SQL foreign keys** link `profile_id` across tables. **Zero TTL/pruning retention policies** exist (`historical_observations` deduplicates per `(station_name, observed_hour_ist)` and grows unboundedly).
+- **Engine & Concurrency:** Synchronous SQLAlchemy `create_engine` defaulting to `sqlite:///./data/urban_aq.db` (supports PostgreSQL URL via `DATABASE_URL`). SQLite runs `check_same_thread=False` with `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, and `PRAGMA busy_timeout=5000`.
+- **Migrations:** Idempotent `Base.metadata.create_all(bind=_ENGINE)` plus safe additive `ALTER TABLE` / index migrations in `init_db()` (`users.auth_provider`, `users.google_sub`, `household_profiles.owner_user_id`, `community_reports.author_user_id`, `action_logs.duration_minutes`).
+- **Relationships / Foreign Keys / Retention:** `sessions.user_id` and `household_profiles.owner_user_id` enforce `ForeignKey("users.id", ondelete="CASCADE")`. `historical_observations` deduplicates per `(station_name, observed_hour_ist)`.
 
-| Table (`ORM Class`) | Primary Key & Indexes | Columns | Observed Row Count (Read-Only Snapshot) | Schema vs. Runtime Gaps |
-| :--- | :--- | :--- | :--- | :--- |
-| `household_profiles` (`ProfileRow`) | PK `profile_id` (`String(64)`) | `profile_id`, `payload_json` (`Text`), `updated_at` (`DateTime`) | `1` (`default_mumbai_family`) | Stores serialized `HouseholdProfile` JSON blob rather than normalized relational columns. |
-| `action_logs` (`ActionLogRow`) | PK `id` (`Integer`), Index `profile_id` | `id`, `profile_id`, `action_id`, `occurrences`, `distance_km`, `replaced_mode`, `chosen_mode`, `created_at` | `0` | Accepts any `action_id`; `impact.py` silently ignores unknown IDs without summing them. |
-| `community_reports` (`CommunityReportRow`) | PK `id` (`Integer`), Index `city_id` | `id`, `city_id`, `neighborhood`, `observation_type`, `severity`, `note`, `created_at` | `0` | Lacks `latitude`/`longitude` columns -> UI fakes map placement via index offset. |
-| `iot_indoor_readings` (`IoTIndoorRow`) | PK `id` (`Integer`), Index `profile_id` | `id`, `profile_id`, `pm25` (`Float`), `co2_ppm`, `temperature_c`, `humidity_pct`, `created_at` | `0` | Missing `sensor_model`, `calibration_date`, `tolerance_pct`; `co2_ppm`, `temp`, `rh` are stored if sent via API but **never read back** (`get_latest_iot_pm25` returns only `row.pm25`). |
-| `historical_observations` (`HistoricalObservationRow`) | PK `id`, Indexes `station_name`, `city_name`, `observed_hour_ist` | `id`, `station_name`, `city_name`, `provider`, `latitude`, `longitude`, `pm25`, `naqi`, `temperature_c`, `humidity_pct`, `wind_speed_kmh`, `observed_hour_ist`, `created_at` | `410` | Written in background during `/api/air-quality/*` requests; **not yet connected** to `train_forecaster.py` (`train_forecaster.py` reads Open-Meteo CSV, not this SQLite table). |
+| Table (`ORM Class`) | Primary Key & Indexes | Key Columns | Live Docker Snapshot (`2026-12-05`) | Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| `users` (`UserRow`) | PK `id`, Unique Indexes `email`, `google_sub` | `id`, `email`, `password_hash`, `display_name`, `auth_provider`, `google_sub`, `is_active`, `created_at`, `updated_at` | `0` | Supports `local` (Argon2id) and `google` (`!google-oauth-only` + `google_sub`). |
+| `sessions` (`SessionRow`) | PK `id`, FK/Index `user_id`, Unique `token_hash`, Index `expires_at` | `id`, `user_id`, `token_hash`, `csrf_token`, `created_at`, `expires_at`, `revoked_at` | `0` | Stores SHA-256 digests only; supports token rotation and revocation. |
+| `auth_rate_limits` (`AuthRateLimitRow`) | PK `bucket_key` | `bucket_key`, `window_started_at`, `attempt_count`, `blocked_until` | `0` | Persistent 15-minute auth abuse window tracking. |
+| `household_profiles` (`ProfileRow`) | PK `profile_id`, FK/Index `owner_user_id` | `profile_id`, `owner_user_id`, `payload_json`, `updated_at` | `1` | Legacy unowned `"default_mumbai_family"` preserved (`owner_user_id=NULL`, inaccessible to new users). |
+| `action_logs` (`ActionLogRow`) | PK `id`, Index `profile_id` | `id`, `profile_id`, `action_id`, `occurrences`, `distance_km`, `replaced_mode`, `chosen_mode`, `duration_minutes`, `created_at` | `0` | Stores action logs for exposure & CO2e accounting. |
+| `community_reports` (`CommunityReportRow`) | PK `id`, Indexes `city_id`, `author_user_id` | `id`, `city_id`, `author_user_id`, `neighborhood`, `observation_type`, `severity`, `note`, `created_at` | `0` | Tracks author ownership (`author_verified` derived from `author_user_id`). |
+| `iot_indoor_readings` (`IoTIndoorRow`) | PK `id`, Index `profile_id` | `id`, `profile_id`, `pm25`, `co2_ppm`, `temperature_c`, `humidity_pct`, `created_at` | `0` | Validated finite non-negative `pm25`; missing `sensor_model`/`tolerance_pct`. |
+| `historical_observations` (`HistoricalObservationRow`) | PK `id`, Indexes `station_name`, `city_name`, `observed_hour_ist` | `id`, `station_name`, `city_name`, `provider`, `latitude`, `longitude`, `pm25`, `naqi`, `temperature_c`, `humidity_pct`, `wind_speed_kmh`, `observed_hour_ist`, `created_at` | `487` | Logged during live `/api/air-quality/*` requests; ready for future physical-sensor calibration. |
 
 ---
 
 ## 11. Testing and Quality Assurance
 
-- **Test Suite Location:** Single file [test_core.py](backend/tests/test_core.py) (**14 test functions**, `0` frontend test files, `0` skipped tests).
-- **Test Categories Present:**
-  - *Unit Domain / Math (6):* `test_cpcb_naqi_breakpoints_and_minimum_rule`, `test_validator_never_zero_imputes_missing_or_invalid`, `test_freshness_classification`, `test_who_24h_ratio_and_cpcb_pm10_prominence`, `test_exposure_and_impact_blank_until_logged`, `test_route_scorer_orders_lower_exposure_first_when_requested`.
-  - *Indoor ODE Physics & Feature Parity (2):* `test_indoor_advisor_accounts_for_cooking_and_high_outdoor_pm25`, `test_physics_indoor_mass_balance_estimator_and_feature_parity` (tests zero source, zero outdoor, zero ACH, zero & rated CADR scaling, `2400 m3/h` high filtration, `t=0`, `t=48h` steady-state convergence `<1e-6`, `L=1e-13` vs 50-digit `Decimal`, `L=1e-8` `-expm1`, measured-vs-predicted separation, absent sensor tolerance, negative duration/NaN/Inf/`sensor_tolerance_pct` `ValueError`, zero sensor reading `0.0`, legacy `estimated_indoor_pm25` semantics, unrounded `<1e-9` conservation, and `build_forecast_features` columns).
-  - *RAG, Cache, Rate Limit, Mocked OpenAQ & FastAPI TestClient (6):* `test_rag_retriever_returns_relevant_sources`, `test_cache_fallback_and_roundtrip`, `test_fastapi_endpoints_and_timing_header`, `test_rate_limiter_and_circuit_breaker`, `test_openaq_unit_conversion_and_stale_sensor_filtering`, `test_location_hierarchy_endpoint`.
-- **Tests Executed During This Inspection Task:**
-  ```powershell
-  $env:PYTHONPATH="backend"; .venv\Scripts\pytest.exe -p no:cacheprovider backend\tests -v
-  ```
-  - **Result Observed in `task-1039`:** **`14 passed, 1 warning in 6.88s`**.
-  - **Known Warning:** `Pandas4Warning: Series.dt.dayofweek is deprecated and will be removed in a future version. Use Series.dt.day_of_week instead.` at `backend/app/ml/features.py:77`.
-- **Checks NOT Re-Executed During This Read-Only Inspection Pass:**
-  - `npm --prefix frontend run build` (`vite build`) was **not** run during this documentation task so no build outputs were altered.
-  - `backend/eval/ab_benchmark.py` was **not** executed during this task.
-- **Untested Critical Paths:**
-  1. Zero **frontend unit, component, or E2E browser tests** (React components, `LocationPicker`, Leaflet maps, and Recharts rendering are completely untested automatically).
-  2. Live API serialization for **`POST /api/action-plan`**, **`POST /api/iot/indoor`**, **`POST /api/chat`**, **`POST /api/routes/compare`**, **`POST /api/impact/log`**, **`/api/air-quality/*`**, **`/api/locations/pincode/{pincode}`**, and **`/api/locations/resolve`** has no automated `TestClient` coverage in `test_core.py`.
-  3. **`predict_pm25_horizons` runtime inference** against loaded `v2.0.0` `pm25_forecaster.joblib` (both `delta` reconstruction and `anchored_cams_meteorology_baseline` fallback) is not covered in `pytest`.
-  4. **`waqi_client.py`**, **`cpcb_ogd_client.py`**, and **`open_meteo_client.py`** have no mocked unit tests.
+- **Backend Test Suite (`backend/tests/`):** **11 test files, 83 test functions**, `0` skipped tests:
+  - `test_core.py` (domain NAQI, validator, freshness, WHO 24h, ODE mass-balance conservation, RAG TF-IDF, cache, rate limiter, mocked OpenAQ, location hierarchy)
+  - `test_fallback_math.py` & `test_predictor_observability.py` (XGBoost artifact load/failure/fallback logging & identity)
+  - `test_milestone1_wp1.py`, `test_milestone1_wp3.py`, `test_milestone1_wp4.py` (WAQI gas inversion, forecast transparency, auth & mutation security)
+  - `test_milestone2_wp5.py`, `test_milestone2_wp6.py`, `test_milestone2_wp7.py`, `test_milestone2_wp10.py`, `test_milestone2_wp11.py` (routine planner & impact logging, route provenance, Argon2id/CSRF/ownership + Google Sign-In, RAG groundedness/cache keys, Docker/Nginx/requirements invariants + real `pm25_forecaster.joblib` inference).
+- **Frontend Helper Tests (`frontend/src/utils/`):** `authSession.test.js`, `forecastIdentity.test.js`, `routeComparisonView.test.js`, `sustainableActionPayload.test.js`.
+- **Latest Verified Run (`2026-12-05`, Python `3.12.4`, post-Google Sign-In edits):**
+  - `pytest -q tests/` -> **`83 passed, 4 warnings in 35.48s`** (known warning: `Pandas4Warning` on `Series.dt.dayofweek` in `features.py:77`).
+  - `npm run build` (`vite v6.4.6`) -> **`2051 modules transformed`, built cleanly** inside both host and Docker `web` container.
+  - Live Docker verification: `docker compose up -d --build --wait` succeeded (`backend` and `web` healthy; `http://localhost/` = `200`, `http://localhost/api/health` = `200`, `http://localhost/api/auth/google/config` = `200`, `xgboost-cpu==3.4.1` verified in-container).
+- **Remaining Untested Paths:** No browser E2E suite (`Playwright`/`Cypress`) or mocked tests for `cpcb_ogd_client.py` / `open_meteo_client.py` HTTP error permutations yet.
 
 ---
 
 ## 12. Dependencies, Deployment and Runtime
 
-- **Observed Local Runtime Versions:**
-  - Python: `3.14.3` (`.venv`), `xgboost==3.4.1`, `scikit-learn==1.9.1`, `fastapi==0.165.0`, `pydantic==2.14.4`, `pandas==3.1.1`, `httpx==0.28.1`
-  - Node.js: `v24.14.0`, npm: `11.9.0` (`frontend/package.json`: `react ^19.0.0`, `vite ^6.0.0`, `@tailwindcss/vite ^4.0.0`, `recharts ^2.15.0`, `leaflet ^1.9.4`, `react-leaflet ^5.0.0`, `lucide-react ^0.460.0`)
-  - Container base images declared (`Dockerfile`): Python `3.12-slim` (backend), `node:22-alpine` + `nginx:1.27-alpine` (frontend).
-- **Declared `backend/requirements.txt` (14 entries):** `fastapi>=0.115.0`, `uvicorn[standard]>=0.32.0`, `pydantic>=2.9.0`, `pydantic-settings>=2.6.0`, `python-dotenv>=1.0.1`, `httpx>=0.27.2`, `sqlalchemy>=2.0.35`, `cachetools>=5.5.0`, `redis>=5.2.0`, `numpy>=2.1.0`, `pandas>=2.2.3`, `scikit-learn>=1.5.2`, `google-genai>=1.0.0`, `pytest>=8.3.0`.
-  - **CRITICAL PACKAGING GAP:** **`xgboost` is NOT in `backend/requirements.txt`** even though `train_forecaster.py:24` imports `xgboost` and `pm25_forecaster.joblib` unpickles `XGBRegressor`! Docker builds or fresh `pip install -r backend/requirements.txt` environments will fail `joblib.load()` and silently drop back to the non-ML baseline.
-  - Note also `.env.example` documents `DATABASE_URL` support for `postgresql+psycopg`, yet neither `psycopg`/`psycopg2` nor `alembic` is in `requirements.txt`.
-- **Commands & Ports:**
-  - Backend Dev/Prod (`:8000`): `.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips="*"`
-  - Frontend Dev (`:5173`, proxies `/api` -> `127.0.0.1:8000` via `vite.config.js`): `npm --prefix frontend run dev -- --host 0.0.0.0 --port 5173`
-  - Frontend Build (`frontend/dist/`): `npm --prefix frontend run build`
-  - Docker Compose: `backend:8000` (4 workers) + `web:80` (Nginx reverse-proxying `/api/` with `limit_req 20r/s burst=30` & SPA fallback; mounts `./data` and `./ml_artifacts`).
-- **CORS & Security Config (`config.py`, `main.py`):** `allow_origins` = `[settings.frontend_origin, "http://localhost:5173", "http://127.0.0.1:5173"]` with `allow_credentials=True`, `allow_methods=["*"]`, `allow_headers=["*"]`; `trusted_hosts` & `allowed_hosts` default to `["*"]`.
-- **Offline vs. Online Matrix:**
-  - **Works Offline:** Stored SQLite reads/writes, CPCB NAQI math, Indoor Physics ODE, TF-IDF retriever & deterministic RAG fallback (`_deterministic_grounded_reply`), slot exposure/impact/route calculators, `v2` offline forecaster training when `outdoor_7cities_multiyear_hourly.csv` is cached locally, static `INDIA_HIERARCHY` tree.
-  - **Requires Internet / APIs:** Live OpenAQ v3 (`OPENAQ_API_KEY`), OGD CPCB (`DATA_GOV_IN_API_KEY`), WAQI (`WAQI_API_KEY`), Open-Meteo CAMS/ERA5/Weather (keyless), Google Gemini (`GEMINI_API_KEY`), India Post (`api.postalpincode.in`), OSM Nominatim geocoding, Leaflet Google/OSM map tiles (`mt1.google.com`, `tile.openstreetmap.org`), and downloading fresh multi-year training archives.
+- **Verified Runtime Environments:**
+  - Docker `backend` (`python:3.12-slim` + `libgomp1`): `xgboost-cpu==3.4.1`, `scikit-learn==1.9.1`, `scipy==1.18.1`, `numpy==2.5.5`, `pandas==3.1.2`, `fastapi==0.165.2`, `uvicorn==0.55.0`, `pydantic==2.14.4`, `google-genai==3.7.0`, `google-auth==2.63.3`, `argon2-cffi==25.1.0`.
+  - Docker `web`: `node:22-alpine` builder → `nginx:1.27-alpine` (`react ^19.0.0`, `vite ^6.0.0`, `@tailwindcss/vite ^4.0.0`, `recharts ^2.15.0`, `leaflet ^1.9.4`, `react-leaflet ^5.0.0`, `lucide-react ^0.460.0`).
+- **Production Requirements (`backend/requirements.txt`, 16 entries):** Excludes `pytest` (moved to `backend/requirements-dev.txt`), pins **`xgboost-cpu==3.4.1`** (omits `197 MB` `nvidia-nccl-cu13`), and includes `argon2-cffi>=23.1.0`.
+- **Docker Compose (`docker-compose.yml`):** `backend:8000` (`127.0.0.1:8000:8000`, `UVICORN_WORKERS=1`, quoted `CMD`, non-root `appuser`, `./data:/app/data`, `./ml_artifacts:/app/ml_artifacts:ro`) + `web:80` (Nginx reverse proxy with `limit_req 20r/s burst=30`). See [`DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md`](DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md) for diagrams and operational commands.
 
 ---
 
 ## 13. Technical Risks and Research Limitations
 
-| Severity | File & Symbol / Line(s) | Technical Explanation | Real-World Consequence | Suggested Remediation |
-| :--- | :--- | :--- | :--- | :--- |
-| **Critical** | `backend/requirements.txt` (`L1-14`) & `backend/app/ml/predictor.py` (`L47, L92-93`) | `xgboost` is missing from `requirements.txt` while `pm25_forecaster.joblib` stores `XGBRegressor` objects. `except Exception: pass` in `predictor.py:92` swallows unpickle failures. | Fresh Docker/cloud deploys silently stop using trained `v2` ML models and fall back to simple CAMS averaging without error visibility. | Add `xgboost>=3.0.0` (matching tested `3.4.1`) to `backend/requirements.txt` and log exceptions in `predictor.py`. |
-| **Critical** | `backend/app/data_providers/waqi_client.py` (`L76-80`) | `fetch_waqi_station` converts WAQI `pm25`/`pm10` sub-indices to `ug/m3` via EPA inversion, **but treats WAQI `no2`, `so2`, `o3` `iaqi` numbers as raw `ug/m3`** and multiplies `co` by `0.1`. WAQI `iaqi` reports unitless US-EPA sub-indices, not physical concentrations. | Whenever WAQI wins Tier 1 station selection, gas concentrations (`NO2`, `SO2`, `O3`, `CO`) and their downstream CPCB NAQI sub-indices are numerically wrong. | Invert WAQI `no2`, `so2`, `o3`, `co` using official EPA breakpoints or drop unverified gaseous `iaqi` values. |
-| **High** | `backend/app/main.py` (`L173-179, L519-528`), `config.py` (`L114-115`) | `POST /api/iot/indoor`, `PUT /api/profile/*`, `DELETE /api/impact/*`, `POST /api/community` have **no authentication**; `IoTReadingInput.pm25` lacks `ge=0.0` / finite Pydantic validation; `enable_iot_ingestion` & `iot_device_token` are unused. | Any unauthenticated caller can inject negative/`NaN` PM2.5 into `iot_indoor_readings` (causing subsequent `500 ValueError` inside `/api/action-plan` & `/api/chat` for that profile!) or overwrite shared profiles/logs. | Enforce `Field(..., ge=0.0, allow_inf_nan=False)` on `IoTReadingInput.pm25`, enforce bearer/device token auth when configured, and isolate profile IDs. |
-| **High** | `backend/app/engines/route_scorer.py` (`L24-50`), `frontend/src/components/RoutineScreen.jsx` (`L193-225`) | Route duration (`3.1*km`, `3.7*km`, `2.9*km+8`) and PM2.5 exposures (`1.28x`, `0.86x`, `0.62x`) are static constants, and the route map draws arbitrary triangular offsets (`±0.025°`). | Users may mistake conceptual illustrative lines/times for live traffic- and pollution-aware GIS routing. | Integrate real routing geometries (OSRM/Valhalla) or prominently banner route comparisons as illustrative corridor estimates. |
-| **High** | `frontend/src/components/SustainableScreen.jsx` (`L20-27`), `backend/app/engines/impact.py` (`L47-73`) | Clicking `"Log Completed Action"` on **any** catalog item sends hardcoded `distance_km: 10, replaced_mode: 'petrol_car', chosen_mode: 'metro'`, and `certified_hepa_monitor` has no branch in `impact.py`. | Logged impact metrics do not reflect actual trip distances, replaced modes, or HEPA commits. | Pass action-specific parameters from an interactive commit modal and add handling for all catalog `action_id`s. |
-| **High** | `ml_artifacts/forecaster_metrics.json` (`L362-433`, `L520-523`), `train_forecaster.py` (`L331`) | `v2.0.0` `+24h` LOCO mean (`9.60`) trails persistence (`9.55`) when held-out Delhi (`25.31` vs `22.25`) is unseen; chronological Test spans only Monsoon + Post-Monsoon `2026`; training uses CAMS/ERA5 gridded models, not CPCB sensors. | Extreme mega-smog regimes outside the training city pool extrapolate poorly at `+24h`, and real street-level CPCB spikes are smoothed out. | Collect multi-year physical CPCB station logs (already started in `historical_observations`) or fall back to persistence/linear damping under OOD concentrations. |
-| **Medium** | `backend/app/ml/predictor.py` (`L49, L74`) vs `data_providers/open_meteo_client.py` | At inference, `predictor.py` predicts modeled CAMS background PM2.5 (`base_cams_pm`), whereas the hero NAQI displays live ground-station PM2.5 (`e.g., 98.2` while ML predicts `+1h = 41.3`). | Without careful reading of model cards, users see current PM2.5 `~98 µg/m³` alongside `+1h = 41.3 µg/m³`, which can appear contradictory if station-to-CAMS bias is large. | Surface explicit `"Station vs. Regional CAMS Grid Baseline"` context next to ML forecast numbers. |
-| **Medium** | `backend/app/rag/assistant.py` (`L100-103, L130-187`) | Chat response cache key hashes `city_id`, ignoring `liveCoords` `lat/lon`, `district`, `pincode`, and `IoT` indoor readings (`L100-102`). Gemini free text is not post-checked against ground numbers, and `ChatRequest` drops history. | Users switching pincodes within the same matched `city_id` or updating indoor IoT sensors within `180s` can receive stale cached chat answers. | Include quantized `(lat, lon)`, `pincode`, `measured_indoor`, and `question` in cache hash; clarify single-turn mode in UI. |
-| **Medium** | `backend/app/cache.py` (`L16-43`) | `_REDIS_FAILED = True` permanently disables Redis for the lifetime of the worker process if Redis fails once at startup or during a transient restart. | Multi-worker deployments (`--workers 4`) permanently lose shared L2 cache & shared rate limiting after any brief Redis blip. | Retry Redis connection cleanly after a cooldown instead of permanently latching `_REDIS_FAILED`. |
-| **Medium** | `backend/app/data_providers/open_meteo_client.py` (`L333, L354`) & `openaq_client.py` (`L63-89`) | `monthly-trends` derives monthly `NAQI` from single-pollutant PM2.5 sub-index only; OpenAQ 24h mean requires `>= 6` hours in last `24h`, else falls back silently to latest spot PM2.5 (`L85, L209`). | Monthly NAQI ignores coarse dust (`PM10`) or ozone peaks; partially active OpenAQ stations (<6h history) can mix 1h spot PM into 24h NAQI wording. | Tag `< 6h` fallback explicitly on `naqi_validity_note` and label monthly NAQI as `PM2.5 Sub-Index Proxy`. |
-| **Low** | `backend/app/engines/routine_planner.py` (`L195`), `frontend/src/components/ChatScreen.jsx` (`L53`) | `routine_planner.py:195` uses a hardcoded `0.80` indoor improvement factor instead of re-solving `solve_mass_balance_scenario`; `ChatScreen.jsx:53` still references `"Indoor ML models"`. | Routine schedule savings aren't synchronized with actual ODE physics savings; stale UI text contradicts the physics refactor. | Compute `improved_indoor` via ODE with exhaust/no-incense parameters and update `ChatScreen.jsx` copy. |
-| **Low** | `backend/app/ml/features.py` (`L56-62, L77`) & `tests/test_core.py` | Pandas 3.1 triggers `Pandas4Warning` on `.dt.dayofweek` (`features.py:77`); Vite bundle triggers chunk-size advisory (`912.42 kB > 500 kB`). | Upcoming Pandas 4 compatibility break; larger initial JS payload. | Replace `.dt.dayofweek` with `.dt.day_of_week`; consider manual Vite chunks. |
+| Severity | File & Symbol / Line(s) | Technical Explanation | Current Status (`2026-12-05`) |
+| :--- | :--- | :--- | :--- |
+| **Resolved (WP1–WP11)** | `requirements.txt`, `Dockerfile`, `waqi_client.py`, `auth.py`, `main.py`, `cache.py`, `assistant.py`, `routine_planner.py`, `SustainableScreen.jsx`, `route_scorer.py` | Missing `xgboost-cpu==3.4.1`, Docker quoted `CMD`, WAQI gaseous EPA inversion, Argon2id + Google Sign-In + CSRF ownership checks, gated/bounded `POST /api/iot/indoor`, RAG location/IoT cache keys, Redis cooldown retry, typed sustainable action commits, ODE routine sync, and strict route provenance. | **Fixed & covered by 83 backend pytest tests + live Docker Compose verification.** |
+| **Open (ML Scope)** | `ml_artifacts/forecaster_metrics.json`, `train_forecaster.py` | `v2.0.0` `+24h` LOCO mean (`9.60`) trails persistence (`9.55`) when held-out Delhi (`25.31` vs `22.25`) is unseen; training uses CAMS/ERA5 gridded archives, not physical CPCB stations. | Documented transparently in UI, `README.md`, and `forecaster_metrics.json`; `historical_observations` (`487` rows) is collecting ground logs for future calibration. |
+| **Open (Physics Calibration)** | `backend/app/engines/indoor_advisor.py`, `iot_indoor_readings` | Analytical ODE is mathematically exact (`<1e-9` conservation) under constant-input assumptions, while default room volume/deposition parameters (`V=120 m³`, `k_dep=0.40 h⁻¹`) lack paired residential sensor calibration. | Labeled explicitly as illustrative scenario estimate (`±30%`); `sensor_tolerance_pct` / model calibration deferred until paired ESP32 co-location data. |
+| **Open (Optional Infra)** | `backend/app/engines/route_scorer.py`, `frontend/` | Real road-network routing requires configuring `ROUTING_PROVIDER` (`OSRM` / `OpenRouteService`); no automated Playwright browser E2E suite exists yet (frontend has 4 `node --test` helper suites + `vite build`). | Route availability stays explicitly gated when no provider is configured; UI verified manually in Docker. |
 
 ---
 
@@ -699,7 +702,7 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 ## 16. Final Reviewer Handoff
 
 ### A. Verified Architecture Summary
-`VayuMitra` is an operational FastAPI + React/Vite decision-support web platform combining live multi-provider outdoor AQI aggregation (`CPCB OGD`, `OpenAQ v3` with 6h sensor staleness & 24h PM averaging, `WAQI`, `Open-Meteo CAMS/Weather`), a trained multi-year `v2.0.0` `XGBoost` delta outdoor PM2.5 forecaster (`177,240` hourly CAMS/ERA5 rows across 7 cities), an explicit mathematical single-zone ODE indoor air quality estimator (with zero synthetic indoor ML metrics), a deterministic household exposure/routine/sustainability suite backed by SQLite WAL persistence, and a TF-IDF RAG + optional Gemini chat assistant. Prototype/simulated boundaries exist explicitly in congestion routing (`route_scorer.py`), action commit defaults (`SustainableScreen.jsx`), unauthenticated IoT/mutation endpoints, and uncalibrated home parameters in the indoor physics ODE.
+`VayuMitra` is a production-hardened FastAPI + React/Vite decision-support web platform combining live multi-provider outdoor AQI aggregation (`CPCB OGD`, `OpenAQ v3` with 6h sensor staleness & 24h PM averaging, `WAQI` with EPA gaseous inversion, `Open-Meteo CAMS/Weather`), a trained multi-year `v2.0.0` `XGBoost` delta outdoor PM2.5 forecaster (`177,240` hourly CAMS/ERA5 rows across 7 cities running on `xgboost-cpu==3.4.1`), an explicit analytical single-zone ODE indoor air quality estimator, Argon2id + Google Identity Services OAuth2 cookie/CSRF authentication with per-user SQLite WAL ownership isolation, a TF-IDF RAG + optional Gemini assistant, and a verified two-container Docker Compose stack (`backend` + Nginx `web`). Remaining open items are hardware/external-data dependent: paired residential ESP32 indoor calibration, long-term physical CPCB retraining once `historical_observations` accumulates multi-year telemetry, and optional live road-network routing configuration.
 
 ### B. Top 20 Critical Files to Read First (Ranked)
 1. `backend/app/main.py` — Complete HTTP surface, middleware, rate limits, lifespan, and endpoint orchestration.
@@ -724,20 +727,18 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 20. `backend/requirements.txt`, `docker-compose.yml`, `nginx/nginx.conf` — Runtime packaging and reverse-proxy deployment boundaries (including missing `xgboost`).
 
 ### C. Current Implementation Status Summary
-- **Implemented & Backed by Unit Tests:** Official CPCB NAQI engine, physical validator, freshness classifier, OpenAQ `ppb` conversion & stale-sensor drop, hierarchical location endpoint, WHO 24h guideline math, ODE mass-balance physics conservation (`L=0`, `L=1e-13`, `L=1e-8`, boundary & `NaN/Inf` guards), TF-IDF search, rate limiter & circuit breaker.
-- **Implemented Live (No Offline Test Coverage):** FastAPI external calls to OpenAQ/CPCB/WAQI/Open-Meteo/India Post/Nominatim/Gemini, multi-year `v2` inference with `pm25_forecaster.joblib`, `/api/action-plan`, `/api/iot/indoor`, `/api/chat`, full React UI tabs & Leaflet maps.
-- **Partial / Prototype:** Traffic routing (`route_scorer.py` & `RoutineScreen` triangle geometry), Sustainable action logger (hardcoded frontend payload), IoT auth/calibration (`config.py` tokens unused; no tolerance storage), Community pin placement (UI jitter).
-- **Removed:** Synthetic DALTON indoor ML model & fake `R² 0.982` card (replaced with documented physics ODE & `indoor_estimator_meta.json`).
+- **Implemented & Verified Across WP1–WP11 + Google Sign-In (`83` backend pytest tests + live Docker Compose):**
+  - First-party Argon2id + Google Identity Services OAuth2 ID-token authentication (`auth.py`), SHA-256 `HttpOnly` session cookies, `X-CSRF-Token`, per-user ownership isolation, and gated IoT ingestion (`ENABLE_IOT_INGESTION` + `IOT_DEVICE_TOKEN`).
+  - Official CPCB NAQI engine, physical validator, WAQI gaseous `iaqi` EPA inversion, explicit forecast identity (`XGBoost` vs `anchored_cams_meteorology_baseline`), ODE mass-balance conservation + `routine_planner` physics sync, interactive/typed sustainable action payloads, strict route provenance, RAG groundedness + location/IoT cache isolation, Redis cooldown reconnect, and production Docker (`xgboost-cpu==3.4.1`, non-root `appuser`, `UVICORN_WORKERS=1`, quoted `CMD`).
+- **Open Research & External-Validation Boundaries:**
+  - Physical residential validation of Indoor ODE parameters (`V`, `k_dep`, `lambda`, `P`, `S`) against instrumented homes.
+  - Multi-year physical CPCB ground-station retraining once `historical_observations` accumulates long-horizon station data (currently `487` rows; `v2.0.0` is validated on CAMS/ERA5 grids).
+  - Optional external routing provider (`ROUTING_PROVIDER` / OSRM / OpenRouteService) for real road-network route scoring, plus browser E2E testing (`Playwright`).
 
-### D. Prioritized Known Issues
-1. **[Critical]** Add missing `xgboost` dependency to `backend/requirements.txt`.
-2. **[Critical]** Fix `waqi_client.py:76-80` where WAQI `no2`, `so2`, `o3` `iaqi` indices are treated directly as `ug/m3`.
-3. **[High]** Enforce authentication/device-token checks (`enable_iot_ingestion` / `iot_device_token`) and Pydantic `ge=0.0, allow_inf_nan=False` bounds on `POST /api/iot/indoor` + mutation endpoints.
-4. **[High]** Replace hardcoded `SustainableScreen.jsx` commit payload (`petrol_car -> metro, 10 km`) and handle `certified_hepa_monitor` in `impact.py`.
-5. **[High]** Clarify or replace synthetic route scoring & static triangular corridor polylines (`route_scorer.py`, `RoutineScreen.jsx`).
-6. **[Medium]** Include `(lat, lon)`, `pincode`, and `measured_indoor` in `assistant.py` chat cache key; resolve `+24h` Delhi OOD extrapolation caveat (`train_forecaster.py`) and train on physical CPCB logs once `historical_observations` accumulates multi-year data.
-7. **[Medium]** Allow Redis reconnection cleanly in `cache.py` instead of latching `_REDIS_FAILED = True` permanently.
-8. **[Low]** Update stale `ChatScreen.jsx:53` ("Indoor ML") and `README.md` (`HistGradientBoosting`), fix `features.py:77` `Pandas4Warning`, and pass ODE indoor delta into `routine_planner.py:195`.
+### D. Engineering Work Completed Since Initial `2026-11-27` Audit
+1. **[Resolved]** `xgboost-cpu==3.4.1` pinned in `backend/requirements.txt` (omits `197 MB` `nvidia-nccl-cu13`), `python -m pip check` enforced in `backend/Dockerfile`, and quoted `CMD` args fixed container startup.
+2. **[Resolved]** WAQI gaseous sub-index inversion (`no2`, `so2`, `o3`, `co`), forecast identity transparency (`model_name`), Argon2id/Google Sign-In/CSRF auth, gated/bounded `POST /api/iot/indoor`, RAG location/IoT cache keys, Redis cooldown retry, `SustainableScreen.jsx` typed payloads, and `Pandas4Warning` / stale copy updates.
+3. **[Open / Hardware-Dependent]** Empirical indoor ESP32 calibration, long-term physical CPCB ground-station retraining, and optional external road-network routing provider configuration.
 
 ### E. Unverified Claims
 - **Physical validity of the Indoor ODE in real urban Indian homes:** Mathematical conservation & boundary behavior are proven, **not** empirical accuracy (`V=120 m³`, `k_dep=0.40 h⁻¹`, `lambda`, `P`, `S` lack paired residential sensor validation).

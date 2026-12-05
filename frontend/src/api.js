@@ -33,6 +33,7 @@ async function request(path, options = {}) {
       unauthorizedHandler &&
       path !== '/api/auth/login' &&
       path !== '/api/auth/register' &&
+      path !== '/api/auth/google' &&
       path !== '/api/auth/me'
     ) {
       unauthorizedHandler();
@@ -46,10 +47,13 @@ async function request(path, options = {}) {
 
 export const api = {
   authMe: () => request('/api/auth/me'),
+  authGoogleConfig: () => request('/api/auth/google/config'),
   authRegister: (payload) =>
     request('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   authLogin: (payload) =>
     request('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  authGoogle: (credential) =>
+    request('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) }),
   authLogout: () => request('/api/auth/logout', { method: 'POST' }),
   getHealth: () => request('/api/health'),
   getMlMetrics: () => request('/api/ml/metrics'),

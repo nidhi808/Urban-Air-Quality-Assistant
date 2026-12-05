@@ -581,6 +581,17 @@ class AuthLoginRequest(BaseModel):
         return cleaned
 
 
+class GoogleAuthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential: str = Field(..., min_length=20, max_length=8192)
+
+
+class GoogleAuthConfigResponse(BaseModel):
+    enabled: bool
+    client_id: str = ""
+
+
 class AuthUserPublic(BaseModel):
     user_id: str
     email: str

@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     auth_login_rate_limit_per_15m: int = 10
     auth_register_rate_limit_per_15m: int = 10
+    google_client_id: str = ""
     enable_iot_ingestion: bool = False
     iot_device_token: str = ""
 

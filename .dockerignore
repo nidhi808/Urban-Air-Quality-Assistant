@@ -16,6 +16,7 @@ env/
 # Tests and dev-only files (excluded from production images)
 backend/tests/
 backend/requirements-dev.txt
+backend/wheels/
 
 # Local SQLite databases & raw/processed datasets
 data/*.db

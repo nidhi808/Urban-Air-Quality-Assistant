@@ -251,7 +251,7 @@ def test_deployment_manifests_and_docker_security_invariants():
 
     # Production requirements exclude pytest; xgboost pinned
     assert "pytest" not in req_txt
-    assert "xgboost==3.4.1" in req_txt
+    assert "xgboost-cpu==3.4.1" in req_txt
     assert "argon2-cffi" in req_txt
 
     # .dockerignore excludes secrets, local dbs, venvs, tests, node_modules

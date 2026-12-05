@@ -173,6 +173,10 @@ def register_rate_bucket(ip: str) -> str:
     return _hash_rate_bucket("register_ip", ip)
 
 
+def google_auth_rate_bucket(ip: str) -> str:
+    return _hash_rate_bucket("google_auth_ip", ip)
+
+
 def create_user_account(
     email: str,
     password: str,
@@ -197,6 +201,8 @@ def create_user_account(
             email=norm_email,
             password_hash=pw_hash,
             display_name=effective_display,
+            auth_provider="local",
+            google_sub=None,
             is_active=True,
             created_at=now,
             updated_at=now,
@@ -227,6 +233,10 @@ def authenticate_user_credentials(email: str, password: str) -> Tuple[Optional[U
             dummy_verify(password)
             return None, "invalid_credentials"
 
+        if not user.password_hash or user.password_hash.startswith("!"):
+            dummy_verify(password)
+            return None, "invalid_credentials"
+
         if not verify_password(user.password_hash, password):
             return None, "invalid_credentials"
 
@@ -241,6 +251,108 @@ def authenticate_user_credentials(email: str, password: str) -> Tuple[Optional[U
 
         db.refresh(user)
         return user, "ok"
+
+
+def verify_google_id_token(credential: str, expected_client_id: str) -> Dict[str, str]:
+    """Cryptographically verify a Google Identity Services ID token and require a verified email."""
+    cleaned_client_id = (expected_client_id or "").strip()
+    if not cleaned_client_id:
+        raise ValueError("Google Sign-In is not configured.")
+
+    from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token as google_id_token
+
+    idinfo = google_id_token.verify_oauth2_token(
+        credential.strip(),
+        google_requests.Request(),
+        cleaned_client_id,
+    )
+    issuer = (idinfo.get("iss") or "").strip()
+    if issuer not in ("accounts.google.com", "https://accounts.google.com"):
+        raise ValueError("Invalid Google token issuer.")
+    if idinfo.get("email_verified") is not True:
+        raise ValueError("Google account email is not verified.")
+
+    google_sub = str(idinfo.get("sub") or "").strip()
+    email = normalize_email(str(idinfo.get("email") or ""))
+    if not google_sub or not email or "@" not in email:
+        raise ValueError("Google token is missing required identity claims.")
+
+    display_name = str(idinfo.get("name") or "").strip()[:120]
+    return {
+        "sub": google_sub,
+        "email": email,
+        "display_name": display_name,
+    }
+
+
+def authenticate_or_create_google_user(
+    google_sub: str,
+    email: str,
+    display_name: str = "",
+) -> Tuple[Optional[UserRow], str]:
+    """Authenticate an existing Google user by `google_sub` or provision a new Google-linked account."""
+    norm_email = normalize_email(email)
+    sub_cleaned = google_sub.strip()
+    effective_display = (display_name or "").strip()[:120] or norm_email.split("@", 1)[0]
+    now = utc_now()
+
+    with _session() as db:
+        user = db.query(UserRow).filter(UserRow.google_sub == sub_cleaned).first()
+        if user is not None:
+            if not bool(user.is_active):
+                return None, "inactive_account"
+            changed = False
+            if norm_email and user.email != norm_email:
+                collision = db.query(UserRow).filter(UserRow.email == norm_email, UserRow.id != user.id).first()
+                if collision is None:
+                    user.email = norm_email
+                    changed = True
+            if effective_display and not user.display_name:
+                user.display_name = effective_display
+                changed = True
+            if changed:
+                user.updated_at = now
+                db.commit()
+                db.refresh(user)
+            return user, "ok"
+
+        # Prevent account takeover / pre-hijacking of unverified local password accounts
+        existing_email_user = db.query(UserRow).filter(UserRow.email == norm_email).first()
+        if existing_email_user is not None:
+            return None, "email_conflict_local"
+
+        user_id = str(uuid.uuid4())
+        initial_profile = default_mumbai_family().model_copy(update={"profile_id": user_id})
+        new_user = UserRow(
+            id=user_id,
+            email=norm_email,
+            password_hash="!google-oauth-only",
+            display_name=effective_display,
+            auth_provider="google",
+            google_sub=sub_cleaned,
+            is_active=True,
+            created_at=now,
+            updated_at=now,
+        )
+        profile_row = ProfileRow(
+            profile_id=user_id,
+            owner_user_id=user_id,
+            payload_json=initial_profile.model_dump_json(),
+        )
+        db.add(new_user)
+        db.flush()
+        db.add(profile_row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            retry_user = db.query(UserRow).filter(UserRow.google_sub == sub_cleaned).first()
+            if retry_user is not None and bool(retry_user.is_active):
+                return retry_user, "ok"
+            return None, "email_conflict_local"
+        db.refresh(new_user)
+        return new_user, "ok"
 
 
 def create_user_session(
