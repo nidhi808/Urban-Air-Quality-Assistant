@@ -178,3 +178,34 @@ flowchart TD
 2. **Nginx Reverse Proxy ([`nginx.conf`](nginx/nginx.conf)):** Requests go to same-origin `/api/...`; Nginx strips rate surges (`20 req/s burst=30`) and forwards `X-Forwarded-For` / `X-Real-IP` to `http://backend:8000`.
 3. **FastAPI Middleware Stack ([`main.py`](backend/app/main.py)):** Applies `GZipMiddleware`, `TrustedHostMiddleware`, `ProxyHeadersMiddleware`, `CORSMiddleware`, per-IP sliding/fixed-window rate limiting (`120/min` standard, `15/min` chat, `10/min` `?refresh=true`), and attaches security headers + `X-Process-Time-Ms`.
 4. **Cross-Screen Synchronization (`App.jsx`):** Changing City, Search, GPS, Region/Pincode, Map Station, or Indoor Household Settings updates `aq`, `profile`, `plan`, and `impact` together in `App.jsx` so **all 7 tabs stay synchronized** to the exact same selected location and household state without redundant reloads.
+
+---
+
+## 6. Exact Location & Live GPS Accuracy Semantics
+
+### 6.1 Selected Coordinates (`lat, lon`) vs. Nearest Physical Station
+
+| App Output | Coordinate Source Used | Real-World Behavior & Interpretation |
+|---|---|---|
+| **Weather, 48h Curve, XGBoost Forecast (`+1h/+6h/+24h`), 24h/7d/30d History, 2023–2026 Trends** | **Exact selected location (`liveCoords` / `aq.latitude, aq.longitude`)** via `resolveTrendLocation` | Always reflects the chosen city, searched locality, pincode, or live GPS coordinates (e.g., **Vasind `19.4063, 73.261`**) rather than drifting to a distant monitoring station's coordinates (unless the user explicitly clicks a station pin on the map). Sourced from Open-Meteo CAMS/ERA5 atmospheric grid (`~10–40 km` resolution). |
+| **Live Physical CPCB NAQI & Pollutants** | **Nearest fresh (`<= 6h`) station within `25–35 km`** | Because physical monitoring stations do not exist in every town/ward, towns without an on-site station display the nearest valid ground monitor (e.g., Kalyan `21.14 km` or Ulhasnagar `21.79 km` for Vasind) with `distance_km` shown prominently. If no fresh ground station exists within `35 km`, switches transparently to `Model Estimate (CAMS)`. |
+| **Breadcrumb & Locality Labels** | **Selected coords → OSM Nominatim `/reverse`** (`2.5s` timeout) | Resolves `Country > State > District > Taluka > Area > Pincode` cleanly; falls back to `"Live Location (lat, lon)"` if Nominatim times out. |
+
+### 6.2 Browser Live GPS Accuracy & Device Differences
+- **Mobile phones (with hardware GPS):** Accurate within `~10–50 m` (`enableHighAccuracy: true` in [`App.jsx`](frontend/src/App.jsx)).
+- **Desktop / laptop browsers (without GPS chips):** Browsers estimate location using **Wi-Fi / ISP IP geolocation**, which may be `2–15 km` off depending on the ISP node. For exact locality accuracy on desktop, use **Area Search** or **Region / Pincode** (e.g., `421601`).
+- **Denied GPS permission:** Falls back gracefully to the default city without breaking UI load.
+
+### 6.3 Remaining Location-Scoping & Upstream Caveats
+1. **Staleness & sensor-lag independence:** Individual sensors `> 6h` old are dropped; live pollutants on the same station may report slightly staggered timestamps (e.g., `PM10` updated 75 minutes before gas sensors).
+2. **Upstream unit metadata anomalies:** Any OpenAQ sensor with unknown/missing unit tags returns `N/A` (`unverified_unit`); low-magnitude `"ppb"` CO feeds are converted faithfully at 4 decimals (`ppb -> mg/m³`) with `Raw feed` provenance and a data-quality flag rather than heuristic scaling.
+3. **`Community` & `Impact` tab scoping:** While Dashboard, Routine, Indoor, History, Trends, Forecast, and Chat use exact `(lat, lon)`, [`CommunityScreen.jsx`](frontend/src/components/CommunityScreen.jsx) reports and [`ImpactScreen.jsx`](frontend/src/components/ImpactScreen.jsx) summaries remain keyed by preset `city_id` (`mumbai`, `delhi`, `pune`, `bengaluru`, `nashik`, `thane`, `vasind`).
+4. **Coordinate cache buckets:** Live overview caches bucket coordinates at 2 decimals (`~1.1 km` cell, `600s` TTL; bypassed via **Refresh**), while Historical (`1800s`) and Monthly Trends (`21600s`) bucket at 3 decimals (`~110 m` cell).
+
+---
+
+## 7. Production Deployment Requirements Summary
+
+- **Docker Stack ([`docker-compose.yml`](docker-compose.yml)):** `backend` (`python:3.12-slim` + `libgomp1`, [`requirements.txt`](backend/requirements.txt) incl. `xgboost-cpu==3.4.1` & `argon2-cffi`, `UVICORN_WORKERS=1` for SQLite WAL safety) + `web` (`node:22-alpine` → `nginx:1.27-alpine` on port `80`).
+- **Mounted Directories:** `./data:/app/data` (`rw` for SQLite `urban_aq.db`) and `./ml_artifacts:/app/ml_artifacts:ro` (`pm25_forecaster.joblib`, `forecaster_metrics.json`, etc.).
+- **Fail-Closed Production `.env` Checks ([`main.py`](backend/app/main.py)):** Under `APP_ENV=production`, public HTTPS deployments must configure `SESSION_COOKIE_SECURE=true` (behind TLS), explicit `ALLOWED_FRONTEND_ORIGINS` (never wildcard `*` with credentials), explicit `ALLOWED_HOSTS`, and a non-empty `IOT_DEVICE_TOKEN` if `ENABLE_IOT_INGESTION=true`. Scale `UVICORN_WORKERS > 1` only with external **PostgreSQL** (`DATABASE_URL`) and **Redis** (`REDIS_URL`).
