@@ -26,6 +26,9 @@ import ImpactScreen from './components/ImpactScreen';
 import ChatScreen from './components/ChatScreen';
 import CommunityScreen from './components/CommunityScreen';
 import LocationPicker from './components/LocationPicker';
+import DashboardSkeleton from './components/DashboardSkeleton';
+import NotFoundPage from './components/NotFoundPage';
+import { isKnownRoute, resolveTabFromPath } from './utils/routing';
 
 const TABS = [
   { id: 'dashboard', label: 'Air Quality', icon: Activity },
@@ -61,7 +64,13 @@ export default function App() {
   const [areaQuery, setAreaQuery] = useState('');
   const [areaResults, setAreaResults] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [routePath, setRoutePath] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const [activeTab, setActiveTab] = useState(() =>
+    resolveTabFromPath(typeof window !== 'undefined' ? window.location.pathname : '/') || 'dashboard'
+  );
+  const isNotFound = !isKnownRoute(routePath);
   const [aq, setAq] = useState(null);
   const [mlMetrics, setMlMetrics] = useState(null);
   const [profile, setProfile] = useState(PREVIEW_PROFILE_TEMPLATE);
@@ -140,6 +149,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onPopState = () => {
+      const nextPath = window.location.pathname;
+      setRoutePath(nextPath);
+      const matched = resolveTabFromPath(nextPath);
+      if (matched) setActiveTab(matched);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTab = (tabId) => {
+    const nextUrl = tabId === 'dashboard' ? '/' : `/${tabId}`;
+    if (typeof window !== 'undefined' && window.location.pathname !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
+    }
+    setRoutePath(nextUrl);
+    setActiveTab(tabId);
+  };
+
+  useEffect(() => {
     if (authLoading) return;
     // Restore city data cleanly after auth state resolves (and on login/logout transitions)
     if (user?.user_id) {
@@ -185,9 +214,19 @@ export default function App() {
 
   const handleAreaSearch = async (e) => {
     e.preventDefault();
-    if (areaQuery.trim().length < 2) return;
-    const matches = await api.geocodeArea(areaQuery.trim());
-    setAreaResults(matches);
+    const q = areaQuery.trim();
+    if (q.length < 2) return;
+    setError('');
+    setMutationNotice('');
+    try {
+      const matches = await api.geocodeArea(q);
+      setAreaResults(matches);
+      if (!matches || matches.length === 0) {
+        setMutationNotice(`No matching locations found for "${q}".`);
+      }
+    } catch (err) {
+      setError(err?.message || 'Location search failed.');
+    }
   };
 
   const handleSelectArea = (item) => {
@@ -236,8 +275,12 @@ export default function App() {
     setMutationNotice('');
     if (!user?.user_id) {
       setMutationNotice('Local preview updated. Sign in or register to save household settings to your account.');
-      const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
-      setPlan(nextPlan);
+      try {
+        const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
+        setPlan(nextPlan);
+      } catch (err) {
+        setError(err?.message || 'Failed to refresh action plan.');
+      }
       return;
     }
     try {
@@ -254,8 +297,12 @@ export default function App() {
         setError(err?.message || 'Failed to save profile.');
       }
     }
-    const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
-    setPlan(nextPlan);
+    try {
+      const nextPlan = await api.getActionPlan(cityId, nextProfile, liveCoords);
+      setPlan(nextPlan);
+    } catch (err) {
+      setError(err?.message || 'Failed to refresh action plan.');
+    }
   };
 
   const handleLogAction = async (payload) => {
@@ -440,11 +487,11 @@ export default function App() {
         <nav className="max-w-7xl mx-auto px-4 flex gap-1 overflow-x-auto pb-2">
           {TABS.map((t) => {
             const Icon = t.icon;
-            const active = activeTab === t.id;
+            const active = !isNotFound && activeTab === t.id;
             return (
               <button
                 key={t.id}
-                onClick={() => setActiveTab(t.id)}
+                onClick={() => navigateTab(t.id)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                   active
                     ? 'bg-sky-500 text-slate-950 font-semibold'
@@ -472,9 +519,26 @@ export default function App() {
           </div>
         )}
 
-        {loading ? (
-          <div className="py-20 text-center text-sm text-slate-400 animate-pulse">
-            Loading live air quality, weather, and personalized household plan...
+        {isNotFound ? (
+          <NotFoundPage currentPath={routePath} onGoHome={() => navigateTab('dashboard')} />
+        ) : loading ? (
+          <DashboardSkeleton />
+        ) : !aq ? (
+          <div className="my-8 rounded-2xl border border-slate-800 bg-slate-900/75 p-8 text-center space-y-4">
+            <h2 className="text-lg font-semibold text-white">Live air quality data could not be loaded</h2>
+            <p className="text-sm text-slate-400">
+              {error || 'Check your connection or backend status and retry.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                loadCityBundle(cityId, profile, false, liveCoords);
+              }}
+              className="rounded-xl bg-sky-500 hover:bg-sky-400 px-5 py-2 text-sm font-semibold text-slate-950 transition cursor-pointer"
+            >
+              Retry Live Data
+            </button>
           </div>
         ) : (
           <>

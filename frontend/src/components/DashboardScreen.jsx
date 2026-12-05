@@ -101,11 +101,18 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
   const [histMetric, setHistMetric] = useState('naqi'); // naqi | pm25
   const [compareCity, setCompareCity] = useState('');
   const [historyData, setHistoryData] = useState(null);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histError, setHistError] = useState('');
   const [monthlyData, setMonthlyData] = useState(null);
+  const [monthlyLoading, setMonthlyLoading] = useState(false);
+  const [monthlyError, setMonthlyError] = useState('');
   const fullMapRef = useRef(null);
 
   useEffect(() => {
     if (!aq) return;
+    let active = true;
+    setHistLoading(true);
+    setHistError('');
     api
       .getHistory({
         cityId: cityId || aq.city_id,
@@ -114,20 +121,49 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
         days: histDays,
         compareCityId: compareCity,
       })
-      .then(setHistoryData)
-      .catch(() => {});
+      .then((res) => {
+        if (!active) return;
+        setHistoryData(res);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setHistoryData(null);
+        setHistError(err?.message || 'Could not load historical chart data.');
+      })
+      .finally(() => {
+        if (active) setHistLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [aq?.city_id, cityId, liveCoords?.lat, liveCoords?.lon, histDays, compareCity]);
 
   useEffect(() => {
     if (!aq) return;
+    let active = true;
+    setMonthlyLoading(true);
+    setMonthlyError('');
     api
       .getMonthlyTrends({
         cityId: cityId || aq.city_id,
         lat: liveCoords?.lat ?? aq.station?.latitude,
         lon: liveCoords?.lon ?? aq.station?.longitude,
       })
-      .then(setMonthlyData)
-      .catch(() => {});
+      .then((res) => {
+        if (!active) return;
+        setMonthlyData(res);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setMonthlyData(null);
+        setMonthlyError(err?.message || 'Could not load monthly trend data.');
+      })
+      .finally(() => {
+        if (active) setMonthlyLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [aq?.city_id, cityId, liveCoords?.lat, liveCoords?.lon]);
 
   if (!aq) return null;
@@ -507,17 +543,24 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
         )}
 
         <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            {chartType === 'line' ? (
-              <LineChart data={historyData?.points || []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} minTickGap={22} />
-                <YAxis stroke="#94a3b8" fontSize={11} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }} />
-                <Line
-                  type="monotone"
-                  dataKey={primarySeriesKey}
-                  name={aq.city_name}
+          {histLoading ? (
+            <div className="h-full w-full animate-pulse rounded-xl bg-slate-800/60" />
+          ) : histError ? (
+            <div className="h-full w-full flex items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300 px-4 text-center">
+              {histError}
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              {chartType === 'line' ? (
+                <LineChart data={historyData?.points || []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} minTickGap={22} />
+                  <YAxis stroke="#94a3b8" fontSize={11} />
+                  <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }} />
+                  <Line
+                    type="monotone"
+                    dataKey={primarySeriesKey}
+                    name={aq.city_name}
                   stroke="#f43f5e"
                   strokeWidth={2.5}
                   dot={{ r: 2.5, fill: '#f43f5e' }}
@@ -547,6 +590,7 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
               </BarChart>
             )}
           </ResponsiveContainer>
+          )}
         </div>
       </div>
 
@@ -631,7 +675,18 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
       </div>
 
       {/* 2023–2026 Monthly & Annual Trends */}
-      {monthlyData && (
+      {monthlyLoading && !monthlyData && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4 shadow-xl">
+          <div className="h-5 w-72 animate-pulse rounded-lg bg-slate-800/75" />
+          <div className="h-80 w-full animate-pulse rounded-xl bg-slate-800/60" />
+        </div>
+      )}
+      {monthlyError && !monthlyLoading && (
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
+          {monthlyError}
+        </div>
+      )}
+      {!monthlyLoading && monthlyData && (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4 shadow-xl">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
