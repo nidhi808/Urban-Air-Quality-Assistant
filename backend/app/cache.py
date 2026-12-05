@@ -19,12 +19,22 @@ _L2_FALLBACK: TTLCache = TTLCache(maxsize=512, ttl=3600)
 _LOCAL_EXPIRY: Dict[str, Tuple[str, float]] = {}
 
 _REDIS_CLIENT = None
-_REDIS_FAILED = False
+_REDIS_COOLDOWN_UNTIL = 0.0
+REDIS_RETRY_COOLDOWN_SECONDS = 30.0
+
+
+def _mark_redis_unavailable(exc: Optional[Exception] = None, action: str = "connection") -> None:
+    """Clear broken Redis client and wait cooldown seconds before retrying."""
+    global _REDIS_CLIENT, _REDIS_COOLDOWN_UNTIL
+    _REDIS_CLIENT = None
+    _REDIS_COOLDOWN_UNTIL = time.monotonic() + REDIS_RETRY_COOLDOWN_SECONDS
+    if exc is not None:
+        logger.warning("Redis %s unavailable (%s); using local fallback for %.0fs.", action, type(exc).__name__, REDIS_RETRY_COOLDOWN_SECONDS)
 
 
 async def _get_redis():
-    global _REDIS_CLIENT, _REDIS_FAILED
-    if _REDIS_FAILED:
+    global _REDIS_CLIENT, _REDIS_COOLDOWN_UNTIL
+    if time.monotonic() < _REDIS_COOLDOWN_UNTIL:
         return None
     settings = get_settings()
     if not settings.redis_url:
@@ -36,15 +46,16 @@ async def _get_redis():
             _REDIS_CLIENT = aioredis.from_url(
                 settings.redis_url,
                 decode_responses=True,
-                socket_connect_timeout=3,
-                socket_timeout=3,
+                socket_connect_timeout=5,
+                socket_timeout=5,
+                retry_on_timeout=True,
+                health_check_interval=30,
                 max_connections=20,
             )
             await _REDIS_CLIENT.ping()
+            _REDIS_COOLDOWN_UNTIL = 0.0
         except Exception as exc:
-            logger.warning("Redis connection unavailable (%s); using in-process fallback cache.", type(exc).__name__)
-            _REDIS_CLIENT = None
-            _REDIS_FAILED = True
+            _mark_redis_unavailable(exc, "connection")
             return None
     return _REDIS_CLIENT
 
@@ -76,7 +87,7 @@ async def cache_get(key: str) -> Optional[str]:
                 _LOCAL_EXPIRY[key] = (val, time.monotonic() + 60.0)
                 return val
         except Exception as exc:
-            logger.warning("Redis cache_get failed (%s).", type(exc).__name__)
+            _mark_redis_unavailable(exc, "cache_get")
     return None
 
 
@@ -100,7 +111,7 @@ async def cache_set(key: str, value: str, ttl_seconds: int = 600) -> None:
         try:
             await client.set(key, value, ex=int(ttl_seconds))
         except Exception as exc:
-            logger.warning("Redis cache_set failed (%s).", type(exc).__name__)
+            _mark_redis_unavailable(exc, "cache_set")
 
 
 async def cache_delete(key: str) -> None:
@@ -112,7 +123,7 @@ async def cache_delete(key: str) -> None:
         try:
             await client.delete(key)
         except Exception as exc:
-            logger.warning("Redis cache_delete failed (%s).", type(exc).__name__)
+            _mark_redis_unavailable(exc, "cache_delete")
 
 
 async def cache_status() -> str:
@@ -121,16 +132,17 @@ async def cache_status() -> str:
         try:
             await client.ping()
             return "l1_memory+l2_redis"
-        except Exception:
-            pass
+        except Exception as exc:
+            _mark_redis_unavailable(exc, "ping")
     return "l1_memory_ttl"
 
 
 async def close_redis() -> None:
-    global _REDIS_CLIENT
+    global _REDIS_CLIENT, _REDIS_COOLDOWN_UNTIL
     if _REDIS_CLIENT is not None:
         try:
             await _REDIS_CLIENT.aclose()
         except Exception:
             pass
         _REDIS_CLIENT = None
+    _REDIS_COOLDOWN_UNTIL = 0.0

@@ -424,3 +424,41 @@ def test_chat_endpoint_isolates_authenticated_users_and_ignores_spoofed_profile_
             db_mod._ENGINE.dispose()
         db_mod._ENGINE = orig_engine
         db_mod._SessionLocal = orig_session
+
+
+def test_redis_cooldown_recovery_instead_of_permanent_latch(monkeypatch):
+    class _FakeRedis:
+        def __init__(self, should_fail: bool):
+            self.should_fail = should_fail
+
+        async def ping(self):
+            if self.should_fail:
+                raise ConnectionError("transient timeout")
+            return True
+
+    attempts = {"count": 0}
+    now = {"t": 100.0}
+
+    def _fake_from_url(*_args, **_kwargs):
+        attempts["count"] += 1
+        return _FakeRedis(should_fail=(attempts["count"] == 1))
+
+    monkeypatch.setattr(cache_mod, "_REDIS_CLIENT", None)
+    monkeypatch.setattr(cache_mod, "_REDIS_COOLDOWN_UNTIL", 0.0)
+    monkeypatch.setattr(cache_mod.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(cache_mod, "get_settings", lambda: type("_Cfg", (), {"redis_url": "redis://fake:6379/0"})())
+
+    with patch("redis.asyncio.from_url", side_effect=_fake_from_url):
+        # First attempt fails -> enters 30s cooldown, reports fallback
+        assert asyncio.run(cache_mod.cache_status()) == "l1_memory_ttl"
+        assert attempts["count"] == 1
+
+        # Inside cooldown window -> skips reconnect attempt
+        now["t"] = 110.0
+        assert asyncio.run(cache_mod.cache_status()) == "l1_memory_ttl"
+        assert attempts["count"] == 1
+
+        # After cooldown expires -> automatically reconnects and restores L2 Redis
+        now["t"] = 135.0
+        assert asyncio.run(cache_mod.cache_status()) == "l1_memory+l2_redis"
+        assert attempts["count"] == 2
