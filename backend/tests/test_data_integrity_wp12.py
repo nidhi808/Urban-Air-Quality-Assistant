@@ -1,0 +1,424 @@
+"""WP12 Data-Integrity Regression Suite:
+- Annual YTD vs full year detection & matched calendar-day comparisons
+- Partial December monthly coverage
+- Unrounded PM2.5 YoY & overall percentage math
+- CO unit conversion, 4-decimal precision, unverified-unit & missing N/A handling
+- CPCB 24h (PM/NO2/SO2) & 8h (CO/O3) averaging windows, insufficient-window exclusion, max eligible sub-index
+- Historical O3/CO 8h rolling averages, date range labels & IST timezone consistency
+- Selected location coordinate resolution & separation of CAMS vs physical CPCB station data
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import app.main as main_mod
+from app.data_providers.aggregator import _fetch_overview
+from app.data_providers.open_meteo_client import (
+    build_open_meteo_history_payload,
+    compute_monthly_and_annual_trends,
+)
+from app.data_providers.openaq_client import (
+    _convert_units,
+    _convert_units_with_meta,
+    fetch_openaq_nearby_stations,
+)
+from app.data_providers.validator import IST, validate_pollutants
+from app.engines.naqi import compute_cpcb_naqi, compute_cpcb_naqi_detailed
+from app.ml.predictor import predict_pm25_horizons
+from app.schemas import (
+    AirQualityOverview,
+    DataSourceTier,
+    FreshnessStatus,
+    HourlyForecastPoint,
+    PollutantSet,
+    StationMetadata,
+    WeatherSnapshot,
+)
+
+
+def _generate_hourly_series(
+    start_date: str,
+    end_date: str,
+    value_fn,
+) -> tuple[list[str], list[float]]:
+    cur = datetime.fromisoformat(f"{start_date}T00:00:00")
+    end_dt = datetime.fromisoformat(f"{end_date}T23:00:00")
+    times: list[str] = []
+    vals: list[float] = []
+    while cur <= end_dt:
+        times.append(cur.strftime("%Y-%m-%dT%H:00"))
+        vals.append(float(value_fn(cur)))
+        cur += timedelta(hours=1)
+    return times, vals
+
+
+# ---------------------------------------------------------------------------
+# 1 & 3 & 7. Partial-year YTD, Partial Dec, Matched Calendar Days & Unrounded PM2.5 %
+# ---------------------------------------------------------------------------
+
+def test_december_ytd_matched_calendar_windows_and_partial_month():
+    # Give Dec 5–31 in 2023–2025 an extreme 500 ug/m3 value: matched Jan 1–Dec 4 comparison must EXCLUDE it!
+    def _val_fn(dt: datetime) -> float:
+        if dt.month == 12 and dt.day >= 5:
+            return 500.0
+        base = {2023: 43.73274, 2024: 34.9097, 2025: 35.61768, 2026: 39.15282}[dt.year]
+        return base
+
+    times, vals = _generate_hourly_series("2023-01-01", "2026-12-04", _val_fn)
+    res = compute_monthly_and_annual_trends(
+        times,
+        vals,
+        location_name="Vasind",
+        latitude=19.4063,
+        longitude=73.2610,
+    )
+
+    assert res["coverage_start_date"] == "2023-01-01"
+    assert res["coverage_end_date"] == "2026-12-04"
+    assert res["last_timestamp_ist"] == "2026-12-04 23:00 IST"
+    assert res["comparison_window"] == "Jan 1–Dec 4 matched across all years"
+    assert res["comparison_metric"] == "pm25_unrounded_mean"
+    assert res["location_name"] == "Vasind"
+    assert res["latitude"] == 19.4063
+    assert res["longitude"] == 73.261
+
+    annual = {item["year"]: item for item in res["annual_summary"]}
+    assert annual[2023]["label"] == "2023"
+    assert annual[2023]["is_partial"] is False
+    assert annual[2024]["label"] == "2024"
+    assert annual[2025]["label"] == "2025"
+    assert annual[2026]["label"] == "2026 YTD"
+    assert annual[2026]["is_partial"] is True
+    assert annual[2026]["coverage_end"] == "2026-12-04"
+    assert annual[2026]["days_covered"] == 338
+    assert "YTD" in annual[2026]["period_label"]
+
+    # Dec 5–31 extreme 500.0 values in 2023–2025 MUST be excluded from matched Jan 1–Dec 4 means
+    assert round(annual[2023]["pm25_unrounded"], 3) == 43.733
+    assert round(annual[2024]["pm25_unrounded"], 3) == 34.910
+    assert round(annual[2025]["pm25_unrounded"], 3) == 35.618
+    assert round(annual[2026]["pm25_unrounded"], 3) == 39.153
+
+    # Unrounded PM2.5 percentage changes (NOT integer NAQI changes!)
+    assert annual[2024]["yoy_change_pct"] == -20.2  # (34.9097 - 43.73274) / 43.73274 * 100 = -20.17 -> -20.2
+    assert annual[2025]["yoy_change_pct"] == 2.0    # (35.61768 - 34.9097) / 34.9097 * 100 = +2.03 -> +2.0
+    assert annual[2026]["yoy_change_pct"] == 9.9    # (39.15282 - 35.61768) / 35.61768 * 100 = +9.93 -> +9.9
+    assert res["overall_change_pct"] == -10.5       # (39.15282 - 43.73274) / 43.73274 * 100 = -10.47 -> -10.5
+
+    # Dec 2026 has only 4/31 days -> marked partial and excluded from completed-month extremes
+    dec26 = res["monthly_bars"][-1]
+    assert dec26["year"] == 2026 and dec26["month"] == 12
+    assert dec26["is_partial"] is True
+    assert dec26["days_covered"] == 4
+    assert dec26["days_in_month"] == 31
+    assert dec26["coverage_start"] == "2026-12-01"
+    assert dec26["coverage_end"] == "2026-12-04"
+    assert "Partial" in dec26["label"]
+    assert res["latest_partial_month"]["year"] == 2026
+    assert res["most_polluted"]["is_partial"] is False
+    assert res["least_polluted"]["is_partial"] is False
+
+
+def test_full_december_31_year_not_marked_ytd():
+    times, vals = _generate_hourly_series("2025-01-01", "2026-12-31", lambda dt: 40.0)
+    res = compute_monthly_and_annual_trends(times, vals, location_name="Mumbai", latitude=19.076, longitude=72.8777)
+    annual = {item["year"]: item for item in res["annual_summary"]}
+    assert annual[2026]["label"] == "2026"
+    assert annual[2026]["is_partial"] is False
+    assert res["latest_partial_month"] is None
+    assert res["comparison_window"] == "Jan 1–Dec 31 matched across all years"
+
+
+# ---------------------------------------------------------------------------
+# 2. CO Conversion, Precision, Unverified Units, and Missing Data Integrity
+# ---------------------------------------------------------------------------
+
+def test_co_precision_unverified_units_and_missing_preservation():
+    # Raw OpenAQ CO 1.05 ppb -> 0.00120225 mg/m3 preserved at 4 decimal places (NOT rounded to 0.0!)
+    conv, method, warn = _convert_units_with_meta("co", 1.05, "ppb")
+    assert method == "ppb -> mg/m3 (* 0.001145)"
+    assert conv is not None and abs(conv - 0.00120225) < 1e-9
+    assert warn is not None and "without heuristic rescaling" in warn
+
+    cleaned, _ = validate_pollutants({"co": conv, "nh3": None, "no2": float("nan"), "pm25": -5.0})
+    assert cleaned.co == 0.0012
+    assert cleaned.nh3 is None
+    assert cleaned.no2 is None
+    assert cleaned.pm25 is None
+
+    # Unknown or empty unit must NOT silently pass raw magnitude through as canonical unit
+    bad_conv, bad_method, bad_warn = _convert_units_with_meta("co", 1.05, "")
+    assert bad_conv is None
+    assert bad_method == "unverified_unit"
+    assert bad_warn is not None and "Unverified OpenAQ unit" in bad_warn
+
+    bad_pm, bad_pm_method, _ = _convert_units_with_meta("pm25", 45.0, "unknown_unit")
+    assert bad_pm is None
+    assert bad_pm_method == "unverified_unit"
+    assert _convert_units("co", 1000.0, "ppb") == 1.145
+
+
+# ---------------------------------------------------------------------------
+# 4. CPCB 24h & 8h Averaging Windows & Spot Exclusion
+# ---------------------------------------------------------------------------
+
+def test_openaq_cpcb_rolling_windows_and_spot_exclusion():
+    now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    def _hourly_rows(hours_count: int, value: float):
+        return [
+            {
+                "value": value,
+                "period": {"datetimeTo": {"utc": (now_utc - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")}},
+            }
+            for h in range(hours_count)
+        ]
+
+    class FakeResp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    # Scenario A: pm25 (20/24h -> 24h_avg), pm10 (20/24h -> 24h_avg), no2 (20/24h -> 24h_avg),
+    # o3 (7/8h -> 8h_avg), co (7/8h -> 8h_avg at 1.05 ppb), BUT so2 only has 5/24h (< 16h required) with huge 150 ppb spike!
+    class FakeClientA:
+        async def get(self, url, headers=None, params=None, timeout=None):
+            if url.endswith("/v3/locations"):
+                return FakeResp({
+                    "results": [{
+                        "id": 3409484,
+                        "name": "Test Station",
+                        "coordinates": {"latitude": 19.23, "longitude": 73.15},
+                        "provider": {"name": "CPCB"},
+                        "sensors": [
+                            {"id": 1, "parameter": {"name": "pm25", "units": "µg/m³"}},
+                            {"id": 2, "parameter": {"name": "pm10", "units": "µg/m³"}},
+                            {"id": 3, "parameter": {"name": "no2", "units": "µg/m³"}},
+                            {"id": 4, "parameter": {"name": "so2", "units": "µg/m³"}},
+                            {"id": 5, "parameter": {"name": "co", "units": "ppb"}},
+                            {"id": 6, "parameter": {"name": "o3", "units": "µg/m³"}},
+                        ],
+                    }]
+                })
+            if url.endswith("/latest"):
+                ts = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                return FakeResp({
+                    "results": [
+                        {"sensorsId": 1, "value": 30.0, "datetime": {"utc": ts}},
+                        {"sensorsId": 2, "value": 85.0, "datetime": {"utc": ts}},
+                        {"sensorsId": 3, "value": 45.0, "datetime": {"utc": ts}},
+                        {"sensorsId": 4, "value": 250.0, "datetime": {"utc": ts}},  # spot spike!
+                        {"sensorsId": 5, "value": 1.05, "datetime": {"utc": ts}},
+                        {"sensorsId": 6, "value": 40.0, "datetime": {"utc": ts}},
+                    ]
+                })
+            if "/sensors/1/hours" in url:
+                return FakeResp({"results": _hourly_rows(20, 49.77)})
+            if "/sensors/2/hours" in url:
+                return FakeResp({"results": _hourly_rows(20, 112.91)})
+            if "/sensors/3/hours" in url:
+                return FakeResp({"results": _hourly_rows(20, 71.53)})
+            if "/sensors/4/hours" in url:
+                # Only 5 hours available -> insufficient for 24h CPCB rule (min 16h)
+                return FakeResp({"results": _hourly_rows(5, 250.0)})
+            if "/sensors/5/hours" in url:
+                return FakeResp({"results": _hourly_rows(7, 1.05)})
+            if "/sensors/6/hours" in url:
+                return FakeResp({"results": _hourly_rows(7, 25.1)})
+            return FakeResp({"results": []})
+
+    async def _run():
+        with patch("app.data_providers.openaq_client.get_http_client", return_value=FakeClientA()):
+            return await fetch_openaq_nearby_stations(19.23, 73.15, "dummy-key")
+
+    stations = asyncio.run(_run())
+    assert len(stations) == 1
+    _st, pol, _ts, _fr, _age, flags = stations[0]
+
+    assert pol.averaging_windows["pm25"] == "24h_avg"
+    assert pol.averaging_windows["pm10"] == "24h_avg"
+    assert pol.averaging_windows["no2"] == "24h_avg"
+    assert pol.averaging_windows["co"] == "8h_avg"
+    assert pol.averaging_windows["o3"] == "8h_avg"
+    assert pol.averaging_windows["so2"] == "insufficient_window"
+    # CO 1.05 ppb -> 0.0012 mg/m3 preserved (never 0.0)
+    assert pol.co == 0.0012
+    assert pol.pollutant_provenance["co"]["raw_value"] == 1.05
+    assert pol.pollutant_provenance["co"]["raw_unit"] == "ppb"
+
+    detail = compute_cpcb_naqi_detailed(
+        pol.model_dump(),
+        enforce_min_pollutants=True,
+        averaging_windows=pol.averaging_windows,
+    )
+    # SO2 spot spike (250 ug/m3 -> sub-index 185) MUST be excluded; PM10 (112.91 -> 110) must win!
+    assert "so2" in detail["excluded_pollutants"]
+    assert "so2" not in detail["sub_indices"]
+    assert detail["prominent_pollutant"] == "PM10"
+    assert detail["naqi"] == 110
+    assert detail["basis"] == "official_cpcb"
+    assert "Excluded non-compliant readings: SO2" in detail["note"]
+    assert any("Insufficient OpenAQ hourly coverage" in f for f in flags)
+
+    # When fewer than 3 compliant pollutants exist (e.g., all gases insufficient window), official NAQI must return Unavailable
+    only_two_compliant = {
+        "pm25": "24h_avg",
+        "pm10": "24h_avg",
+        "no2": "insufficient_window",
+        "so2": "spot",
+        "co": "insufficient_window",
+        "o3": "insufficient_window",
+    }
+    unavail = compute_cpcb_naqi_detailed(
+        {"pm25": 50.0, "pm10": 110.0, "no2": 90.0, "so2": 200.0, "co": 0.5, "o3": 150.0},
+        enforce_min_pollutants=True,
+        averaging_windows=only_two_compliant,
+    )
+    assert unavail["naqi"] is None
+    assert unavail["category"] == "Unavailable"
+    assert unavail["basis"] == "unavailable"
+
+
+# ---------------------------------------------------------------------------
+# 5. Historical Chart 8h O3/CO Rolling & Exact Date Metadata
+# ---------------------------------------------------------------------------
+
+def test_historical_chart_8h_o3_co_rolling_and_date_labels():
+    # Include Dec 3 warmup + Dec 4 target day. At 2026-12-04T16:00, O3 spikes to 193.0 for 1 hour only!
+    # Preceding 7 hours have O3 = 31.0 -> 8h rolling mean = (7*31 + 193) / 8 = 51.25 (NAQI ~51), NOT 263!
+    times = []
+    pm25_vals = []
+    pm10_vals = []
+    no2_vals = []
+    so2_vals = []
+    o3_vals = []
+    co_vals = []
+
+    start = datetime(2026, 12, 3, 18, 0)
+    for idx in range(30):  # Dec 3 18:00 .. Dec 4 23:00
+        ts = (start + timedelta(hours=idx)).strftime("%Y-%m-%dT%H:00")
+        times.append(ts)
+        pm25_vals.append(30.0)
+        pm10_vals.append(40.0)
+        no2_vals.append(12.0)
+        so2_vals.append(6.0)
+        o3_vals.append(193.0 if ts == "2026-12-04T16:00" else 31.0)
+        co_vals.append(400.0)  # 0.4 mg/m3
+
+    # Also test early hour where < 6h lookback exists -> 193.0 at index 0 must NOT trigger 8h O3 breakpoint!
+    o3_vals[0] = 193.0
+
+    payload = build_open_meteo_history_payload(
+        {
+            "time": times,
+            "pm2_5": pm25_vals,
+            "pm10": pm10_vals,
+            "nitrogen_dioxide": no2_vals,
+            "sulphur_dioxide": so2_vals,
+            "ozone": o3_vals,
+            "carbon_monoxide": co_vals,
+        },
+        days=1,
+        now_str="2026-12-05T23:00",
+        latitude=19.4063,
+        longitude=73.2610,
+        location_name="Vasind",
+    )
+
+    assert len(payload["points"]) == 24
+    assert payload["timezone"] == "Asia/Kolkata (IST)"
+    assert payload["location_name"] == "Vasind"
+    assert payload["date_range_label"] == "2026-12-04 (00:00–23:00 IST)"
+    assert payload["start_time_ist"] == "2026-12-04 00:00 IST"
+    assert payload["end_time_ist"] == "2026-12-04 23:00 IST"
+    assert "8h rolling" in payload["index_methodology"]
+
+    pt_1600 = next(pt for pt in payload["points"] if pt["label"] == "16:00")
+    assert pt_1600["full_time"] == "2026-12-04 16:00 IST"
+    assert pt_1600["naqi"] is not None and pt_1600["naqi"] < 70  # Never single-hour 263 spike!
+    assert payload["max_point"]["full_time"].startswith("2026-12-04")
+    assert payload["min_point"]["full_time"].startswith("2026-12-04")
+
+
+# ---------------------------------------------------------------------------
+# 6 & 7. Selected City Coordinates Separation & Existing ML Artifact Preservation
+# ---------------------------------------------------------------------------
+
+def test_aggregator_preserves_city_coords_separate_from_station_and_ml_cams():
+    now_ist = datetime.now(IST).replace(minute=0, second=0, microsecond=0)
+    st_meta = StationMetadata(
+        station_id="3409484",
+        station_name="Sidhi Vinayak Nagar, Ulhasnagar - MPCB",
+        provider="CPCB",
+        distance_km=21.79,
+        latitude=19.235581,
+        longitude=73.159121,
+    )
+    st_pol = PollutantSet(
+        pm25=49.77,
+        pm10=112.91,
+        no2=71.53,
+        averaging_windows={"pm25": "24h_avg", "pm10": "24h_avg", "no2": "24h_avg"},
+    )
+    hourly_pts = [
+        HourlyForecastPoint(
+            timestamp_ist=(now_ist - timedelta(hours=30 - i)).isoformat(),
+            hour_label=(now_ist - timedelta(hours=30 - i)).strftime("%H:%M"),
+            pm25=32.0 + (i % 6),
+            temperature_c=26.0,
+            relative_humidity_pct=60.0,
+            wind_speed_kmh=8.0,
+            surface_pressure_hpa=1012.0,
+            precipitation_mm=0.0,
+        )
+        for i in range(55)
+    ]
+    cams_pol = PollutantSet(pm25=34.0, pm10=50.0, no2=20.0)
+    wx = WeatherSnapshot(temperature_c=25.0, relative_humidity_pct=60.0, wind_speed_kmh=8.0, surface_pressure_hpa=1012.0)
+
+    async def _mock_om(*_a, **_kw):
+        return cams_pol, wx, hourly_pts, []
+
+    async def _mock_oaq(*_a, **_kw):
+        return [(st_meta, st_pol, now_ist, FreshnessStatus.LIVE, 10, [])]
+
+    async def _mock_none(*_a, **_kw):
+        return []
+
+    async def _run():
+        with patch("app.data_providers.aggregator.cache_get", return_value=None), patch(
+            "app.data_providers.aggregator.cache_set"
+        ), patch("app.data_providers.aggregator.fetch_open_meteo_context", side_effect=_mock_om), patch(
+            "app.data_providers.aggregator.fetch_cpcb_ogd_stations", side_effect=_mock_none
+        ), patch("app.data_providers.aggregator.fetch_openaq_nearby_stations", side_effect=_mock_oaq), patch(
+            "app.data_providers.aggregator.fetch_waqi_station", return_value=None
+        ), patch("app.data_providers.aggregator.fetch_waqi_regional_bounds", side_effect=_mock_none), patch(
+            "app.data_providers.aggregator.save_station_observations"
+        ):
+            return await _fetch_overview(
+                location_id="vasind",
+                city_name="Vasind",
+                state="Maharashtra",
+                latitude=19.4063,
+                longitude=73.2610,
+                cache_key="test:vasind",
+                force_refresh=True,
+            )
+
+    ov = asyncio.run(_run())
+    # Selected location coords stay Vasind (19.4063, 73.261), separate from Ulhasnagar physical station (19.235581, 73.159121)
+    assert ov.latitude == 19.4063
+    assert ov.longitude == 73.261
+    assert ov.station.latitude == 19.235581
+    assert ov.station.longitude == 73.159121
+    assert ov.naqi == 110
+    assert ov.naqi_basis == "official_cpcb"
+    assert "XGBoost" in ov.ml_forecast.model_name
+    # CAMS forecast predicts modeled CAMS trajectory, not physical station PM2.5 blended
+    assert "CAMS" in (ov.ml_forecast.data_provenance or "")

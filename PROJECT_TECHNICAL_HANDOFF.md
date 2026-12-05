@@ -1,6 +1,6 @@
 # Urban Air Quality Assistant (`VayuMitra`) — Technical Handoff & Codebase Intelligence Report
 
-**Initial Baseline:** `2026-11-27` | **Updated:** `2026-12-05` (Reflects Milestone 1 WP1–WP4, Milestone 2 WP5–WP11, Docker CPU deployment verification, and Google Identity Services Sign-In)  
+**Initial Baseline:** `2026-11-27` | **Updated:** `2026-12-05` (Reflects Milestone 1 WP1–WP4, Milestone 2 WP5–WP12 Data-Integrity Fixes, Docker CPU deployment verification, and Google Identity Services Sign-In)  
 **Target Workspace:** `Urban-Air-Quality-Assistant` (`VayuMitra`)  
 **Purpose:** Evidence-based architectural, mathematical, scientific, and engineering handoff for independent code review. Every symbol, route, metric, and file status below is verified directly against repository source files, tests, and Docker runtime checks.
 
@@ -631,15 +631,17 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 
 ## 11. Testing and Quality Assurance
 
-- **Backend Test Suite (`backend/tests/`):** **11 test files, 83 test functions**, `0` skipped tests:
+- **Backend Test Suite (`backend/tests/`):** **12 test files, 90 test functions**, `0` skipped tests:
   - `test_core.py` (domain NAQI, validator, freshness, WHO 24h, ODE mass-balance conservation, RAG TF-IDF, cache, rate limiter, mocked OpenAQ, location hierarchy)
   - `test_fallback_math.py` & `test_predictor_observability.py` (XGBoost artifact load/failure/fallback logging & identity)
   - `test_milestone1_wp1.py`, `test_milestone1_wp3.py`, `test_milestone1_wp4.py` (WAQI gas inversion, forecast transparency, auth & mutation security)
-  - `test_milestone2_wp5.py`, `test_milestone2_wp6.py`, `test_milestone2_wp7.py`, `test_milestone2_wp10.py`, `test_milestone2_wp11.py` (routine planner & impact logging, route provenance, Argon2id/CSRF/ownership + Google Sign-In, RAG groundedness/cache keys, Docker/Nginx/requirements invariants + real `pm25_forecaster.joblib` inference).
-- **Frontend Helper Tests (`frontend/src/utils/`):** `authSession.test.js`, `forecastIdentity.test.js`, `routeComparisonView.test.js`, `sustainableActionPayload.test.js`.
-- **Latest Verified Run (`2026-12-05`, Python `3.12.4`, post-Google Sign-In edits):**
-  - `pytest -q tests/` -> **`83 passed, 4 warnings in 35.48s`** (known warning: `Pandas4Warning` on `Series.dt.dayofweek` in `features.py:77`).
-  - `npm run build` (`vite v6.4.6`) -> **`2051 modules transformed`, built cleanly** inside both host and Docker `web` container.
+  - `test_milestone2_wp5.py`, `test_milestone2_wp6.py`, `test_milestone2_wp7.py`, `test_milestone2_wp10.py`, `test_milestone2_wp11.py` (routine planner & impact logging, route provenance, Argon2id/CSRF/ownership + Google Sign-In, RAG groundedness/cache keys, Docker/Nginx/requirements invariants + real `pm25_forecaster.joblib` inference)
+  - `test_data_integrity_wp12.py` (December `YTD` detection, matched calendar-day annual windows, partial-month detection, unrounded PM2.5 YoY %, CO 4-decimal precision & unverified-unit gating, 24h/8h CPCB averaging compliance & spot exclusion, historical 8h CO/O3 rolling & date labels, selected-location vs. station coordinate separation).
+- **Frontend Helper Tests (`frontend/src/utils/`):** **5 suites, 17 test functions** (`authSession.test.js`, `dataIntegrity.test.js`, `forecastIdentity.test.js`, `routeComparisonView.test.js`, `sustainableActionPayload.test.js`).
+- **Latest Verified Run (`2026-12-05`, WP12 Data-Integrity Release):**
+  - `pytest -q tests/` -> **`90 passed, 5 warnings in 56.70s`** (known warning: `Pandas4Warning` on `Series.dt.dayofweek` in `features.py:77`).
+  - `node --test src/utils/*.test.js` -> **`17 passed, 0 failed`**.
+  - `npm run build` (`vite v6.4.6`) -> **`2055 modules transformed`, built cleanly in 35.05s**.
   - Live Docker verification: `docker compose up -d --build --wait` succeeded (`backend` and `web` healthy; `http://localhost/` = `200`, `http://localhost/api/health` = `200`, `http://localhost/api/auth/google/config` = `200`, `xgboost-cpu==3.4.1` verified in-container).
 - **Remaining Untested Paths:** No browser E2E suite (`Playwright`/`Cypress`) or mocked tests for `cpcb_ogd_client.py` / `open_meteo_client.py` HTTP error permutations yet.
 
@@ -659,7 +661,7 @@ $$\frac{dC_{\text{in}}}{dt} = P \lambda C_{\text{out}} + \frac{S}{V} - (\lambda 
 
 | Severity | File & Symbol / Line(s) | Technical Explanation | Current Status (`2026-12-05`) |
 | :--- | :--- | :--- | :--- |
-| **Resolved (WP1–WP11)** | `requirements.txt`, `Dockerfile`, `waqi_client.py`, `auth.py`, `main.py`, `cache.py`, `assistant.py`, `routine_planner.py`, `SustainableScreen.jsx`, `route_scorer.py` | Missing `xgboost-cpu==3.4.1`, Docker quoted `CMD`, WAQI gaseous EPA inversion, Argon2id + Google Sign-In + CSRF ownership checks, gated/bounded `POST /api/iot/indoor`, RAG location/IoT cache keys, Redis cooldown retry, typed sustainable action commits, ODE routine sync, and strict route provenance. | **Fixed & covered by 83 backend pytest tests + live Docker Compose verification.** |
+| **Resolved (WP1–WP12)** | `requirements.txt`, `Dockerfile`, `waqi_client.py`, `openaq_client.py`, `open_meteo_client.py`, `naqi.py`, `validator.py`, `aggregator.py`, `auth.py`, `main.py`, `cache.py`, `DashboardScreen.jsx`, `dataIntegrity.js` | Missing `xgboost-cpu==3.4.1`, Docker quoted `CMD`, WAQI gaseous EPA inversion, CPCB 24h/8h averaging-window gating (no spot mixing), CO 4-decimal precision & unverified-unit gating, December `YTD` + partial-month flags, unrounded PM2.5 YoY %, historical 8h CO/O3 rolling & date range labels, selected-location vs. station coordinate separation, Argon2id + Google Sign-In + CSRF auth, and Redis cooldown retry. | **Fixed & covered by 90 backend pytest tests + 17 frontend tests + `vite build`.** |
 | **Open (ML Scope)** | `ml_artifacts/forecaster_metrics.json`, `train_forecaster.py` | `v2.0.0` `+24h` LOCO mean (`9.60`) trails persistence (`9.55`) when held-out Delhi (`25.31` vs `22.25`) is unseen; training uses CAMS/ERA5 gridded archives, not physical CPCB stations. | Documented transparently in UI, `README.md`, and `forecaster_metrics.json`; `historical_observations` (`487` rows) is collecting ground logs for future calibration. |
 | **Open (Physics Calibration)** | `backend/app/engines/indoor_advisor.py`, `iot_indoor_readings` | Analytical ODE is mathematically exact (`<1e-9` conservation) under constant-input assumptions, while default room volume/deposition parameters (`V=120 m³`, `k_dep=0.40 h⁻¹`) lack paired residential sensor calibration. | Labeled explicitly as illustrative scenario estimate (`±30%`); `sensor_tolerance_pct` / model calibration deferred until paired ESP32 co-location data. |
 | **Open (Optional Infra)** | `backend/app/engines/route_scorer.py`, `frontend/` | Real road-network routing requires configuring `ROUTING_PROVIDER` (`OSRM` / `OpenRouteService`); no automated Playwright browser E2E suite exists yet (frontend has 4 `node --test` helper suites + `vite build`). | Route availability stays explicitly gated when no provider is configured; UI verified manually in Docker. |

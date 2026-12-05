@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from enum import Enum
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -66,6 +66,14 @@ class PollutantSet(BaseModel):
     nh3: Optional[float] = Field(None, description="NH3 in ug/m3")
     spot_pm25: Optional[float] = Field(None, description="Latest 15m/1h spot PM2.5 in ug/m3")
     spot_pm10: Optional[float] = Field(None, description="Latest 15m/1h spot PM10 in ug/m3")
+    averaging_windows: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Averaging window per pollutant ('24h_avg', '8h_avg', 'spot', 'insufficient_window', 'unverified_unit', '1h_model')",
+    )
+    pollutant_provenance: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Raw/converted units, timestamps, sample counts, and data-quality status per pollutant",
+    )
 
 
 class WeatherSnapshot(BaseModel):
@@ -136,6 +144,8 @@ class AirQualityOverview(BaseModel):
     city_name: str
     state: str
     country: str = "India"
+    latitude: Optional[float] = Field(None, description="Selected location latitude")
+    longitude: Optional[float] = Field(None, description="Selected location longitude")
     district: Optional[str] = None
     taluka: Optional[str] = None
     area: Optional[str] = None
@@ -149,6 +159,10 @@ class AirQualityOverview(BaseModel):
     nearby_stations: List[NearbyStationSummary] = Field(default_factory=list)
     naqi: Optional[int] = None
     naqi_category: str = "Unavailable"
+    naqi_basis: str = Field(
+        "official_cpcb",
+        description="'official_cpcb', 'cams_model_estimate', 'partial_estimate', or 'unavailable'",
+    )
     prominent_pollutant: Optional[str] = None
     who_pm25_ratio: Optional[float] = None
     naqi_validity_note: str

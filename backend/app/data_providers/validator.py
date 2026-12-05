@@ -93,6 +93,7 @@ def validate_pollutants(raw: Dict[str, Optional[float]]) -> Tuple[PollutantSet, 
             flags.append(f"Out-of-range {key.upper()}={num} dropped (valid {low}..{high})")
             cleaned[key] = None
             continue
-        cleaned[key] = round(num, 2)
+        # CO is expressed in mg/m3 (CPCB limits 1.0–2.0 mg/m3); preserve 4 decimals so small valid values don't round to 0.0
+        cleaned[key] = round(num, 4) if key == "co" else round(num, 2)
 
     return PollutantSet(**cleaned), flags

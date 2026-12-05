@@ -32,6 +32,11 @@ import { api } from '../api';
 import { FreshnessBadge, NaqiBadge } from './AqiBadge';
 import AirQualityMap from './AirQualityMap';
 import { classifyForecastModel, formatHorizonDisplay } from '../utils/forecastIdentity';
+import {
+  describePollutantStatus,
+  formatPollutantValue,
+  resolveTrendLocation,
+} from '../utils/dataIntegrity';
 
 const CITY_CENTERS = {
   mumbai: [19.076, 72.8777],
@@ -108,6 +113,12 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
   const [monthlyError, setMonthlyError] = useState('');
   const fullMapRef = useRef(null);
 
+  const trendLoc = resolveTrendLocation(aq, liveCoords, CITY_CENTERS);
+  const coordLabel =
+    trendLoc.lat != null && trendLoc.lon != null
+      ? `${trendLoc.name} (${trendLoc.lat.toFixed(4)}°N, ${trendLoc.lon.toFixed(4)}°E)`
+      : trendLoc.name;
+
   useEffect(() => {
     if (!aq) return;
     let active = true;
@@ -116,8 +127,9 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
     api
       .getHistory({
         cityId: cityId || aq.city_id,
-        lat: liveCoords?.lat ?? aq.station?.latitude,
-        lon: liveCoords?.lon ?? aq.station?.longitude,
+        lat: trendLoc.lat,
+        lon: trendLoc.lon,
+        locationName: trendLoc.name,
         days: histDays,
         compareCityId: compareCity,
       })
@@ -136,7 +148,7 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
     return () => {
       active = false;
     };
-  }, [aq?.city_id, cityId, liveCoords?.lat, liveCoords?.lon, histDays, compareCity]);
+  }, [aq?.city_id, aq?.latitude, aq?.longitude, cityId, trendLoc.lat, trendLoc.lon, trendLoc.name, histDays, compareCity]);
 
   useEffect(() => {
     if (!aq) return;
@@ -146,8 +158,9 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
     api
       .getMonthlyTrends({
         cityId: cityId || aq.city_id,
-        lat: liveCoords?.lat ?? aq.station?.latitude,
-        lon: liveCoords?.lon ?? aq.station?.longitude,
+        lat: trendLoc.lat,
+        lon: trendLoc.lon,
+        locationName: trendLoc.name,
       })
       .then((res) => {
         if (!active) return;
@@ -164,7 +177,7 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
     return () => {
       active = false;
     };
-  }, [aq?.city_id, cityId, liveCoords?.lat, liveCoords?.lon]);
+  }, [aq?.city_id, aq?.latitude, aq?.longitude, cityId, trendLoc.lat, trendLoc.lon, trendLoc.name]);
 
   if (!aq) return null;
 
@@ -176,21 +189,22 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
 
   const scalePct = aq.naqi != null ? Math.min(98, Math.max(2, (aq.naqi / 500) * 100)) : 0;
 
-  const mapCenter = liveCoords
-    ? [liveCoords.lat, liveCoords.lon]
-    : aq.station?.latitude && aq.station?.longitude
-    ? [aq.station.latitude, aq.station.longitude]
-    : CITY_CENTERS[aq.city_id] || [19.4063, 73.261];
+  const mapCenter =
+    trendLoc.lat != null && trendLoc.lon != null
+      ? [trendLoc.lat, trendLoc.lon]
+      : aq.station?.latitude && aq.station?.longitude
+      ? [aq.station.latitude, aq.station.longitude]
+      : [19.4063, 73.261];
 
   const mapMarkers = [
-    ...(liveCoords
+    ...(trendLoc.lat != null && trendLoc.lon != null && (liveCoords || (aq.station?.distance_km ?? 0) > 0.5)
       ? [
           {
-            lat: liveCoords.lat,
-            lng: liveCoords.lon,
-            title: 'Your Selected / GPS Location',
-            badge: liveCoords.name,
-            detail: `Lat: ${liveCoords.lat}, Lon: ${liveCoords.lon}`,
+            lat: trendLoc.lat,
+            lng: trendLoc.lon,
+            title: liveCoords ? 'Your Selected / GPS Location' : `Selected Location (${trendLoc.name})`,
+            badge: trendLoc.name,
+            detail: `Lat: ${trendLoc.lat.toFixed(4)}, Lon: ${trendLoc.lon.toFixed(4)}`,
             color: '#38bdf8',
             radius: 10,
           },
@@ -307,9 +321,15 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-5">
                 <div>
-                  <div className="text-xs uppercase tracking-wider text-slate-300/80 font-semibold">CPCB NAQI</div>
+                  <div className="text-xs uppercase tracking-wider text-slate-300/80 font-semibold">
+                    {aq.naqi_basis === 'cams_model_estimate'
+                      ? 'Estimated AQI (CAMS Model)'
+                      : aq.naqi_basis === 'partial_estimate'
+                      ? 'Partial AQI Estimate'
+                      : 'CPCB NAQI'}
+                  </div>
                   <div className={`text-6xl font-extrabold tracking-tight ${theme.glow}`}>
-                    {aq.naqi ?? '--'}
+                    {aq.naqi ?? 'N/A'}
                   </div>
                 </div>
                 <div className="space-y-1.5">
@@ -318,12 +338,15 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                     {aq.naqi_category}
                   </span>
                   <div className="text-xs text-slate-300">
-                    24h Avg PM2.5: <strong>{p.pm25 ?? '--'} µg/m³</strong> · PM10: <strong>{p.pm10 ?? '--'} µg/m³</strong>
+                    {p.averaging_windows?.pm25 === '24h_avg' || !p.averaging_windows?.pm25 ? '24h Avg ' : 'Spot '}
+                    PM2.5: <strong>{formatPollutantValue('pm25', p.pm25)} µg/m³</strong> ·{' '}
+                    {p.averaging_windows?.pm10 === '24h_avg' || !p.averaging_windows?.pm10 ? '24h Avg ' : 'Spot '}
+                    PM10: <strong>{formatPollutantValue('pm10', p.pm10)} µg/m³</strong>
                   </div>
                   {(p.spot_pm25 != null || p.spot_pm10 != null) && (
                     <div className="text-[11px] text-slate-400">
-                      Latest 1h/15m Spot: PM2.5 <strong>{p.spot_pm25 ?? '--'} µg/m³</strong> · PM10{' '}
-                      <strong>{p.spot_pm10 ?? '--'} µg/m³</strong>
+                      Latest 1h/15m Spot: PM2.5 <strong>{formatPollutantValue('pm25', p.spot_pm25)} µg/m³</strong> · PM10{' '}
+                      <strong>{formatPollutantValue('pm10', p.spot_pm10)} µg/m³</strong>
                     </div>
                   )}
                 </div>
@@ -377,11 +400,16 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
           </div>
 
           {/* WHO Guideline Multiplier */}
-          {aq.who_pm25_ratio != null && (
+          {(aq.who_pm25_ratio != null || aq.naqi_validity_note) && (
             <div className="rounded-xl bg-slate-950/50 border border-white/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-slate-200">
-                24h PM2.5 (<strong>{p.pm25} µg/m³</strong>) is <strong className="text-rose-300">{aq.who_pm25_ratio}×</strong> the WHO 2021 24-hour guideline (15 µg/m³; annual target is 5 µg/m³).
-              </span>
+              {aq.who_pm25_ratio != null ? (
+                <span className="text-slate-200">
+                  {p.averaging_windows?.pm25 === '24h_avg' || !p.averaging_windows?.pm25 ? '24h ' : 'Spot '}
+                  PM2.5 (<strong>{formatPollutantValue('pm25', p.pm25)} µg/m³</strong>) is <strong className="text-rose-300">{aq.who_pm25_ratio}×</strong> the WHO 2021 24-hour guideline (15 µg/m³; annual target is 5 µg/m³).
+                </span>
+              ) : (
+                <span className="text-slate-300">PM2.5 reading unavailable for WHO comparison.</span>
+              )}
               <span className="text-slate-400">{aq.naqi_validity_note}</span>
             </div>
           )}
@@ -409,21 +437,33 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
           <span className="text-xs text-slate-400">Prominent: {aq.prominent_pollutant || 'N/A'}</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {pollutantCards.map((item) => (
-            <div
-              key={item.key}
-              className={`rounded-xl bg-slate-900/80 border border-slate-800 border-l-4 ${getPollutantStripe(item.key, item.value)} p-4 flex items-center justify-between hover:-translate-y-0.5 hover:border-slate-700 transition-all duration-200 shadow-md`}
-            >
-              <div>
-                <div className="text-xs font-medium text-slate-300">{item.label}</div>
-                <div className="text-[11px] text-slate-500 mt-0.5">{item.limit}</div>
+          {pollutantCards.map((item) => {
+            const st = describePollutantStatus(item.key, p);
+            const displayVal = formatPollutantValue(item.key, item.value);
+            return (
+              <div
+                key={item.key}
+                className={`rounded-xl bg-slate-900/80 border border-slate-800 border-l-4 ${getPollutantStripe(item.key, item.value)} p-4 flex items-center justify-between gap-2 hover:-translate-y-0.5 hover:border-slate-700 transition-all duration-200 shadow-md`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-300">{item.label}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{item.limit}</div>
+                  <div className={`text-[10px] mt-1 ${st.isAqiEligible ? 'text-emerald-400/90' : 'text-amber-300/90'}`}>
+                    {st.windowBadge}
+                  </div>
+                  {st.rawTrace && (
+                    <div className="text-[10px] text-slate-500">{st.rawTrace}</div>
+                  )}
+                </div>
+                <div className="text-right shrink-0">
+                  <div className={`text-xl font-bold ${displayVal === 'N/A' ? 'text-slate-400' : 'text-white'}`}>
+                    {displayVal}
+                  </div>
+                  <div className="text-[11px] text-slate-400">{item.unit}</div>
+                </div>
               </div>
-              <div className="text-right">
-                <div className="text-xl font-bold text-white">{item.value ?? '--'}</div>
-                <div className="text-[11px] text-slate-400">{item.unit}</div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -431,9 +471,15 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
       <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-base font-bold text-white">Historical Air Quality Data — {aq.city_name}</h3>
+            <h3 className="text-base font-bold text-white">Historical Air Quality Data — {trendLoc.name}</h3>
             <p className="text-xs text-slate-400">
-              <span className="text-sky-300 font-medium">Modeled Reanalysis:</span> {historyData?.source || 'Open-Meteo CAMS Historical Archive'} (separate from physical CPCB ground stations) · Compare timeframe or city.
+              <span className="text-sky-300 font-medium">Modeled Reanalysis:</span>{' '}
+              {historyData?.source || 'Open-Meteo CAMS Historical Reanalysis Archive'} ·{' '}
+              <span className="text-slate-300">{coordLabel}</span>
+            </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Period: <strong className="text-slate-200">{historyData?.date_range_label || 'Loading period...'}</strong> ·{' '}
+              {historyData?.index_methodology || 'Hourly modeled PM/NO2/SO2 with 8h rolling CO & O3'} (separate from physical CPCB stations)
             </p>
           </div>
 
@@ -690,8 +736,17 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
         <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4 shadow-xl">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-base font-bold text-white">2023–2026 Monthly &amp; Annual Air Quality Trends — {aq.city_name}</h3>
-              <p className="text-xs text-slate-400">{monthlyData.source} · Winter smog months (Nov–Feb) vs. Monsoon clean months (Jul–Sep).</p>
+              <h3 className="text-base font-bold text-white">2023–2026 Monthly &amp; Annual Air Quality Trends — {monthlyData.location_name || trendLoc.name}</h3>
+              <p className="text-xs text-slate-400">
+                <span className="text-sky-300 font-medium">{coordLabel}</span> · {monthlyData.source}
+                {monthlyData.coverage_start_date && monthlyData.coverage_end_date && (
+                  <>
+                    {' '}· Coverage: <strong className="text-slate-300">{monthlyData.coverage_start_date}</strong> to{' '}
+                    <strong className="text-slate-300">{monthlyData.coverage_end_date}</strong>
+                  </>
+                )}
+                {monthlyData.last_timestamp_ist ? ` (Last hour: ${monthlyData.last_timestamp_ist})` : ''}. * denotes partial month.
+              </p>
             </div>
           </div>
 
@@ -703,9 +758,9 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                   <XAxis dataKey="short_label" stroke="#94a3b8" fontSize={10} interval={2} angle={-30} textAnchor="end" height={45} />
                   <YAxis stroke="#94a3b8" fontSize={11} />
                   <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }} />
-                  <Bar dataKey="naqi" name="Monthly Mean NAQI" radius={[4, 4, 0, 0]}>
+                  <Bar dataKey="naqi" name="Monthly Mean PM2.5 Sub-Index" radius={[4, 4, 0, 0]}>
                     {(monthlyData.monthly_bars || []).map((entry, idx) => (
-                      <Cell key={idx} fill={entry.color} />
+                      <Cell key={idx} fill={entry.color} fillOpacity={entry.is_partial ? 0.65 : 1} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -714,8 +769,8 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
 
             <div className="lg:col-span-4 flex flex-col justify-between space-y-3">
               <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-white">Annual NAQI Trends (2023–2026)</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-white">Annual Trends (PM2.5 YoY %)</div>
                   {monthlyData.comparison_window && (
                     <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-sky-300">
                       {monthlyData.comparison_window}
@@ -725,34 +780,56 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                 {(monthlyData.annual_summary || []).map((yr) => (
                   <div key={yr.year} className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="text-slate-300 font-medium min-w-[64px]">{yr.label || yr.year}</span>
+                      <span className="text-slate-300 font-medium min-w-[68px]">{yr.label || yr.year}</span>
                       <span className="px-2.5 py-0.5 rounded font-bold text-slate-950" style={{ backgroundColor: yr.color }}>
                         {yr.naqi}
                       </span>
+                      {yr.is_partial && (
+                        <span className="text-[10px] text-amber-300" title={`Coverage: ${yr.coverage_start} to ${yr.coverage_end}`}>
+                          ({yr.days_covered}d)
+                        </span>
+                      )}
                     </div>
                     <div className="text-slate-300">
                       {yr.pm25} µg/m³
                       {yr.yoy_change_pct != null && (
-                        <span className={`ml-2 font-semibold ${yr.yoy_change_pct > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        <span
+                          className={`ml-2 font-semibold ${yr.yoy_change_pct > 0 ? 'text-rose-400' : 'text-emerald-400'}`}
+                          title="Year-over-year % change calculated from unrounded matched-window PM2.5 mean"
+                        >
                           {yr.yoy_change_pct > 0 ? `+${yr.yoy_change_pct}%` : `${yr.yoy_change_pct}%`}
                         </span>
                       )}
                     </div>
                   </div>
                 ))}
+                {monthlyData.overall_change_pct != null && (
+                  <div className="text-[11px] text-slate-400 pt-1.5 border-t border-slate-800/80 flex items-center justify-between">
+                    <span>Net PM2.5 change (matched):</span>
+                    <strong className={monthlyData.overall_change_pct > 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                      {monthlyData.overall_change_pct > 0 ? `+${monthlyData.overall_change_pct}%` : `${monthlyData.overall_change_pct}%`}
+                    </strong>
+                  </div>
+                )}
               </div>
+
+              {monthlyData.latest_partial_month && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-200">
+                  <strong>Partial Month:</strong> {monthlyData.latest_partial_month.label} ({monthlyData.latest_partial_month.days_covered}/{monthlyData.latest_partial_month.days_in_month} days) — PM2.5 Sub-Index {monthlyData.latest_partial_month.naqi} ({monthlyData.latest_partial_month.pm25} µg/m³). Excluded from completed-month extremes.
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2.5">
                 {monthlyData.most_polluted && (
                   <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs">
-                    <div className="text-rose-300 font-semibold">Most Polluted</div>
+                    <div className="text-rose-300 font-semibold">Most Polluted (Complete)</div>
                     <div className="text-white font-bold mt-1">{monthlyData.most_polluted.label}</div>
                     <div className="text-rose-200 mt-0.5">NAQI {monthlyData.most_polluted.naqi} ({monthlyData.most_polluted.pm25} µg)</div>
                   </div>
                 )}
                 {monthlyData.least_polluted && (
                   <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs">
-                    <div className="text-emerald-300 font-semibold">Least Polluted</div>
+                    <div className="text-emerald-300 font-semibold">Least Polluted (Complete)</div>
                     <div className="text-white font-bold mt-1">{monthlyData.least_polluted.label}</div>
                     <div className="text-emerald-200 mt-0.5">NAQI {monthlyData.least_polluted.naqi} ({monthlyData.least_polluted.pm25} µg)</div>
                   </div>

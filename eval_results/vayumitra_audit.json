@@ -1,0 +1,44 @@
+{
+  "total_usable_rows_measured": 177240,
+  "split_counts_measured": {
+    "train": 124067,
+    "val": 26587,
+    "test": 26586
+  },
+  "split_date_ranges_measured": {
+    "train": {
+      "start": "2024-01-02 00:00:00",
+      "end": "2026-01-09 11:00:00"
+    },
+    "val": {
+      "start": "2026-01-09 11:00:00",
+      "end": "2026-06-16 17:00:00"
+    },
+    "test": {
+      "start": "2026-06-16 18:00:00",
+      "end": "2026-11-21 23:00:00"
+    }
+  },
+  "mae_reduction_pct": {
+    "1h": {
+      "persistence_mae": 2.26,
+      "model_mae": 1.58,
+      "pct_reduction_exact": 30.08849557522123,
+      "pct_reduction_2dp": 30.09
+    },
+    "6h": {
+      "persistence_mae": 8.6,
+      "model_mae": 6.14,
+      "pct_reduction_exact": 28.604651162790702,
+      "pct_reduction_2dp": 28.6
+    },
+    "24h": {
+      "persistence_mae": 8.5,
+      "model_mae": 7.89,
+      "pct_reduction_exact": 7.176470588235298,
+      "pct_reduction_2dp": 7.18
+    }
+  },
+  "feature_count": 28,
+  "city_count": 7
+}

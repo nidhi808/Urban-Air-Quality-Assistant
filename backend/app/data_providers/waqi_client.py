@@ -109,6 +109,15 @@ async def fetch_waqi_station(
     dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat and s_lon) else None
 
     cleaned, flags = validate_pollutants(raw)
+    cleaned = cleaned.model_copy(
+        update={
+            "averaging_windows": {
+                k: "epa_aqi_inversion"
+                for k in ("pm25", "pm10")
+                if getattr(cleaned, k, None) is not None
+            }
+        }
+    )
     flags.append("WAQI PM2.5/PM10 concentrations converted from US-EPA AQI sub-indices.")
     if excluded_gases:
         flags.append(

@@ -13,7 +13,7 @@ from app.data_providers.open_meteo_client import fetch_open_meteo_context
 from app.data_providers.openaq_client import fetch_openaq_nearby_stations
 from app.data_providers.waqi_client import fetch_waqi_regional_bounds, fetch_waqi_station
 from app.db.database import save_station_observations
-from app.engines.naqi import compute_cpcb_naqi
+from app.engines.naqi import compute_cpcb_naqi, compute_cpcb_naqi_detailed
 from app.ml.predictor import predict_pm25_horizons
 from app.schemas import (
     AirQualityOverview,
@@ -128,7 +128,11 @@ async def _fetch_overview(
         if norm_name in seen_names or st.latitude is None or st.longitude is None:
             continue
         seen_names.add(norm_name)
-        s_naqi, s_cat, _, _, _ = compute_cpcb_naqi(pol.model_dump(), enforce_min_pollutants=False)
+        s_naqi, s_cat, _, _, _ = compute_cpcb_naqi(
+            pol.model_dump(),
+            enforce_min_pollutants=False,
+            averaging_windows=pol.averaging_windows or None,
+        )
         nearby_summaries.append(
             NearbyStationSummary(
                 station_name=st.station_name,
@@ -164,11 +168,23 @@ async def _fetch_overview(
         source_tier = DataSourceTier.GROUND_STATION
         is_ground = True
         last_measured_ist = ts.strftime("%Y-%m-%d %H:%M IST") if ts else None
-        naqi_val, naqi_cat, prominent, _, validity_note = compute_cpcb_naqi(
-            pollutants.model_dump(), enforce_min_pollutants=True
+        naqi_detail = compute_cpcb_naqi_detailed(
+            pollutants.model_dump(),
+            enforce_min_pollutants=True,
+            averaging_windows=pollutants.averaging_windows or None,
         )
-        if pollutants.spot_pm25 is not None or pollutants.spot_pm10 is not None:
-            validity_note = "Computed using official CPCB NAQI breakpoints on station 24-hour rolling PM average."
+        naqi_val = naqi_detail["naqi"]
+        naqi_cat = str(naqi_detail["category"])
+        prominent = naqi_detail["prominent_pollutant"]
+        validity_note = str(naqi_detail["note"])
+        naqi_basis = str(naqi_detail["basis"])
+        excluded_map = naqi_detail.get("excluded_pollutants") or {}
+        if excluded_map:
+            flags.append(
+                "Excluded from official CPCB NAQI (non-compliant averaging window or unit): "
+                + ", ".join(f"{k.upper()} ({r})" for k, r in excluded_map.items())
+                + "."
+            )
     elif cams_pollutants is not None:
         station = StationMetadata(
             station_id="cams_grid",
@@ -184,10 +200,16 @@ async def _fetch_overview(
         is_ground = False
         age_min = None
         last_measured_ist = weather.timestamp_ist
-        naqi_val, naqi_cat, prominent, _, validity_note = compute_cpcb_naqi(
-            pollutants.model_dump(), enforce_min_pollutants=True
+        naqi_detail = compute_cpcb_naqi_detailed(
+            pollutants.model_dump(),
+            enforce_min_pollutants=True,
+            averaging_windows=pollutants.averaging_windows or None,
         )
-        validity_note = f"Model-estimated AQI ({validity_note})"
+        naqi_val = naqi_detail["naqi"]
+        naqi_cat = str(naqi_detail["category"])
+        prominent = naqi_detail["prominent_pollutant"]
+        naqi_basis = "cams_model_estimate" if naqi_val is not None else "unavailable"
+        validity_note = f"Model-estimated AQI ({naqi_detail['note']})"
         flags.append("Fallback Level 2 active: no fresh ground station; using CAMS model estimates.")
     else:
         station = StationMetadata(
@@ -201,6 +223,7 @@ async def _fetch_overview(
         age_min = None
         last_measured_ist = None
         naqi_val, naqi_cat, prominent = None, "Unavailable", None
+        naqi_basis = "unavailable"
         validity_note = "Insufficient verified data to compute CPCB NAQI."
         flags.append("Fallback Level 3 active: providers unreachable or stale.")
 
@@ -257,6 +280,8 @@ async def _fetch_overview(
         city_name=city_name,
         state=state,
         country=country,
+        latitude=round(latitude, 5),
+        longitude=round(longitude, 5),
         district=district,
         taluka=taluka,
         area=area,
@@ -270,6 +295,7 @@ async def _fetch_overview(
         nearby_stations=nearby_summaries,
         naqi=naqi_val,
         naqi_category=naqi_cat,
+        naqi_basis=naqi_basis,
         prominent_pollutant=prominent,
         who_pm25_ratio=who_ratio,
         naqi_validity_note=validity_note,
@@ -295,7 +321,7 @@ async def get_city_air_quality(city_id: str, force_refresh: bool = False) -> Air
         state=city.state,
         latitude=city.latitude,
         longitude=city.longitude,
-        cache_key=f"aq:overview:{key}",
+        cache_key=f"aq:overview:v3:{key}",
         force_refresh=force_refresh,
     )
 
@@ -312,7 +338,7 @@ async def get_air_quality_by_coords(
     area: Optional[str] = None,
     pincode: Optional[str] = None,
 ) -> AirQualityOverview:
-    coord_key = f"aq:coords:v2:{round(latitude, 2)}:{round(longitude, 2)}:{pincode or ''}"
+    coord_key = f"aq:coords:v3:{round(latitude, 2)}:{round(longitude, 2)}:{pincode or ''}"
     return await _fetch_overview(
         location_id=f"coords_{round(latitude, 2)}_{round(longitude, 2)}",
         city_name=name,

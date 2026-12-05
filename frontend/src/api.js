@@ -82,21 +82,23 @@ export const api = {
     if (hierarchy?.pincode) params.set('pincode', hierarchy.pincode);
     return request(`/api/air-quality/coords?${params.toString()}`);
   },
-  getHistory: ({ cityId, lat, lon, days = 1, compareCityId = '' }) => {
+  getHistory: ({ cityId, lat, lon, days = 1, compareCityId = '', locationName = '' }) => {
     const params = new URLSearchParams({ city_id: cityId, days: String(days) });
     if (lat != null && lon != null) {
       params.set('lat', String(lat));
       params.set('lon', String(lon));
     }
+    if (locationName) params.set('location_name', locationName);
     if (compareCityId) params.set('compare_city_id', compareCityId);
     return request(`/api/air-quality/history?${params.toString()}`);
   },
-  getMonthlyTrends: ({ cityId, lat, lon }) => {
+  getMonthlyTrends: ({ cityId, lat, lon, locationName = '' }) => {
     const params = new URLSearchParams({ city_id: cityId });
     if (lat != null && lon != null) {
       params.set('lat', String(lat));
       params.set('lon', String(lon));
     }
+    if (locationName) params.set('location_name', locationName);
     return request(`/api/air-quality/monthly-trends?${params.toString()}`);
   },
   getProfile: (profileId) => request(`/api/profile/${encodeURIComponent(profileId)}`),

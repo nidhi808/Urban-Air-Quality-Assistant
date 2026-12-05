@@ -105,16 +105,36 @@ def compute_sub_index(pollutant: str, concentration: Optional[float]) -> Optiona
     return 500
 
 
-def compute_cpcb_naqi(
+REQUIRED_CPCB_AVERAGING: Dict[str, str] = {
+    "pm25": "24h_avg",
+    "pm10": "24h_avg",
+    "no2": "24h_avg",
+    "so2": "24h_avg",
+    "nh3": "24h_avg",
+    "co": "8h_avg",
+    "o3": "8h_avg",
+}
+
+
+def compute_cpcb_naqi_detailed(
     pollutants: Dict[str, Optional[float]],
     enforce_min_pollutants: bool = True,
-) -> Tuple[Optional[int], str, Optional[str], Dict[str, int], str]:
-    """Calculate overall CPCB NAQI, category, prominent pollutant, and validity note.
-
-    CPCB rules require >= 3 valid pollutants with at least one particulate (PM2.5 or PM10).
-    """
+    averaging_windows: Optional[Dict[str, str]] = None,
+) -> Dict[str, object]:
+    """Calculate CPCB NAQI with strict averaging-window compliance and exclusion diagnostics."""
     sub_indices: Dict[str, int] = {}
+    excluded: Dict[str, str] = {}
+
     for name, value in pollutants.items():
+        if name not in CPCB_BREAKPOINTS:
+            continue
+        if averaging_windows is not None and averaging_windows:
+            req_win = REQUIRED_CPCB_AVERAGING.get(name)
+            actual_win = averaging_windows.get(name)
+            if actual_win != req_win:
+                if value is not None:
+                    excluded[name] = f"requires {req_win}, got {actual_win or 'unspecified'}"
+                continue
         sub = compute_sub_index(name, value)
         if sub is not None:
             sub_indices[name] = sub
@@ -122,20 +142,83 @@ def compute_cpcb_naqi(
     has_particulate = ("pm25" in sub_indices) or ("pm10" in sub_indices)
 
     if enforce_min_pollutants and (len(sub_indices) < 3 or not has_particulate):
-        note = (
-            f"CPCB NAQI requires at least 3 pollutants including PM2.5 or PM10 "
-            f"(available: {len(sub_indices)})."
+        excl_txt = (
+            " Excluded non-compliant readings: "
+            + ", ".join(f"{k.upper()} ({reason})" for k, reason in excluded.items())
+            + "."
+            if excluded
+            else ""
         )
-        return None, "Unavailable", None, sub_indices, note
+        note = (
+            f"CPCB NAQI requires at least 3 pollutants with compliant 24h/8h averaging windows "
+            f"(available compliant: {len(sub_indices)}).{excl_txt}"
+        )
+        return {
+            "naqi": None,
+            "category": "Unavailable",
+            "prominent_pollutant": None,
+            "sub_indices": sub_indices,
+            "excluded_pollutants": excluded,
+            "note": note,
+            "basis": "unavailable",
+        }
 
     if not sub_indices:
-        return None, "Unavailable", None, sub_indices, "No valid pollutant measurements available."
+        return {
+            "naqi": None,
+            "category": "Unavailable",
+            "prominent_pollutant": None,
+            "sub_indices": sub_indices,
+            "excluded_pollutants": excluded,
+            "note": "No valid pollutant measurements available.",
+            "basis": "unavailable",
+        }
 
     prominent = max(sub_indices, key=lambda k: sub_indices[k])
     overall = sub_indices[prominent]
-    note = (
-        "Computed using official CPCB NAQI linear breakpoints."
-        if enforce_min_pollutants
-        else "Estimated sub-index AQI (insufficient multi-pollutant coverage for full CPCB compliance)."
+    if enforce_min_pollutants:
+        basis = "official_cpcb"
+        excl_txt = (
+            " Excluded non-compliant readings: "
+            + ", ".join(f"{k.upper()} ({reason})" for k, reason in excluded.items())
+            + "."
+            if excluded
+            else ""
+        )
+        note = f"Computed using official CPCB NAQI breakpoints on compliant 24h (PM/NO2/SO2/NH3) and 8h (CO/O3) averages.{excl_txt}"
+    else:
+        basis = "partial_estimate"
+        note = "Estimated sub-index AQI (insufficient multi-pollutant coverage for full CPCB compliance)."
+
+    return {
+        "naqi": overall,
+        "category": naqi_category(overall),
+        "prominent_pollutant": prominent.upper(),
+        "sub_indices": sub_indices,
+        "excluded_pollutants": excluded,
+        "note": note,
+        "basis": basis,
+    }
+
+
+def compute_cpcb_naqi(
+    pollutants: Dict[str, Optional[float]],
+    enforce_min_pollutants: bool = True,
+    averaging_windows: Optional[Dict[str, str]] = None,
+) -> Tuple[Optional[int], str, Optional[str], Dict[str, int], str]:
+    """Calculate overall CPCB NAQI, category, prominent pollutant, and validity note.
+
+    CPCB rules require >= 3 valid pollutants with at least one particulate (PM2.5 or PM10).
+    """
+    res = compute_cpcb_naqi_detailed(
+        pollutants,
+        enforce_min_pollutants=enforce_min_pollutants,
+        averaging_windows=averaging_windows,
     )
-    return overall, naqi_category(overall), prominent.upper(), sub_indices, note
+    return (
+        res["naqi"],
+        res["category"],
+        res["prominent_pollutant"],
+        res["sub_indices"],
+        res["note"],
+    )

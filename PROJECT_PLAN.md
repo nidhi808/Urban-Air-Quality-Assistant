@@ -227,4 +227,4 @@ Every dashboard reading displays its **monitoring station name**, **distance (km
 | **Indoor Guidance Validity** | Scenario test suite verifying cooking + no exhaust + high outdoor PM₂.₅ never gives naive "open all windows" advice. |
 | **Evidence Grounding (RAG)** | % of AI chat recommendations backed by retrieved WHO/CPCB/research citations; zero uncited numeric claims. |
 | **Personalization A/B Benchmark** | Blind comparison of **System A (Generic AQI)** vs. **System B (Our Assistant)** on 30–50 household profiles scored on relevance, practicality, affordability, and reasoning clarity. |
-| **Data Reliability** | Freshness badge accuracy, graceful handling of stale/offline stations via 3-tier fallback, and zero-imputation checks. |
+| **Data Reliability & WP12 Integrity** | Freshness badge accuracy, graceful handling of stale/offline stations via 3-tier fallback, zero-imputation checks, strict 24h (PM/NO₂/SO₂) & 8h (CO/O₃) CPCB averaging-window gating, unverified-unit rejection, partial-year (`YTD`) & partial-month (`Dec 1–4`) cutoff disclosure, unrounded PM₂.₅ YoY %, and separation of selected location vs. physical station coordinates. |

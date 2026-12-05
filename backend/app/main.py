@@ -792,16 +792,18 @@ async def get_air_quality_history(
     lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
     days: int = Query(1, ge=1, le=30),
     compare_city_id: Optional[str] = None,
+    location_name: Optional[str] = None,
 ) -> Dict[str, object]:
     c_key = city_id.lower().strip()
     city = CITIES.get(c_key, CITIES["mumbai"])
     t_lat = lat if lat is not None else city.latitude
     t_lon = lon if lon is not None else city.longitude
+    eff_name = location_name or (city.name if lat is None else f"Location ({round(t_lat, 3)}, {round(t_lon, 3)})")
 
-    tasks = [fetch_open_meteo_history(t_lat, t_lon, days=days)]
+    tasks = [fetch_open_meteo_history(t_lat, t_lon, days=days, location_name=eff_name)]
     cmp_city = CITIES.get(compare_city_id.lower().strip()) if compare_city_id else None
     if cmp_city:
-        tasks.append(fetch_open_meteo_history(cmp_city.latitude, cmp_city.longitude, days=days))
+        tasks.append(fetch_open_meteo_history(cmp_city.latitude, cmp_city.longitude, days=days, location_name=cmp_city.name))
 
     results = await asyncio.gather(*tasks)
     primary = results[0]
@@ -821,11 +823,13 @@ async def get_air_quality_monthly_trends(
     city_id: str = "mumbai",
     lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
     lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
+    location_name: Optional[str] = None,
 ) -> Dict[str, object]:
     city = CITIES.get(city_id.lower().strip(), CITIES["mumbai"])
     t_lat = lat if lat is not None else city.latitude
     t_lon = lon if lon is not None else city.longitude
-    return await fetch_open_meteo_monthly_trends(t_lat, t_lon)
+    eff_name = location_name or (city.name if lat is None else f"Location ({round(t_lat, 3)}, {round(t_lon, 3)})")
+    return await fetch_open_meteo_monthly_trends(t_lat, t_lon, location_name=eff_name)
 
 
 @app.get("/api/air-quality/{city_id}", response_model=AirQualityOverview)
