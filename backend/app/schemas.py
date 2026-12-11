@@ -538,6 +538,16 @@ class CommunityReportInput(BaseModel):
     observation_type: Literal["garbage_burning", "construction_dust", "traffic_idling", "smoky_evening"]
     severity: Literal["mild", "moderate", "high"] = "moderate"
     note: str = Field("", max_length=500)
+    lat: Optional[float] = Field(None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    lon: Optional[float] = Field(None, ge=-180.0, le=180.0, allow_inf_nan=False)
+    location_name: Optional[str] = Field(None, max_length=120)
+
+    @field_validator("lat", "lon", mode="before")
+    @classmethod
+    def _reject_bool_community_coords(cls, value, info):
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be numeric, not boolean.")
+        return value
 
     @field_validator("city_id", "neighborhood")
     @classmethod
@@ -551,6 +561,20 @@ class CommunityReportInput(BaseModel):
     @classmethod
     def _strip_note(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("location_name")
+    @classmethod
+    def _strip_location_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _validate_coord_pair(self) -> "CommunityReportInput":
+        if (self.lat is None) != (self.lon is None):
+            raise ValueError("lat and lon must both be supplied together.")
+        return self
 
 
 class AuthRegisterRequest(BaseModel):

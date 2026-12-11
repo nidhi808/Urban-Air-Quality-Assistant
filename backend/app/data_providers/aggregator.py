@@ -338,9 +338,9 @@ async def get_air_quality_by_coords(
     area: Optional[str] = None,
     pincode: Optional[str] = None,
 ) -> AirQualityOverview:
-    coord_key = f"aq:coords:v3:{round(latitude, 2)}:{round(longitude, 2)}:{pincode or ''}"
+    coord_key = f"aq:coords:v4:{round(latitude, 3)}:{round(longitude, 3)}:{pincode or ''}"
     return await _fetch_overview(
-        location_id=f"coords_{round(latitude, 2)}_{round(longitude, 2)}",
+        location_id=f"coords_{round(latitude, 3)}_{round(longitude, 3)}",
         city_name=name,
         state=state,
         latitude=latitude,

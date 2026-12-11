@@ -117,11 +117,35 @@ export const api = {
     }),
   compareRoutes: (payload) =>
     request('/api/routes/compare', { method: 'POST', body: JSON.stringify(payload) }),
-  getImpact: (profileId, cityId) => request(`/api/impact/${profileId}?city_id=${cityId}`),
-  logImpact: (payload, cityId) =>
-    request(`/api/impact/log?city_id=${cityId}`, { method: 'POST', body: JSON.stringify(payload) }),
+  getImpact: (profileId, cityId, coords = null) => {
+    const params = new URLSearchParams({ city_id: cityId });
+    if (coords?.lat != null && coords?.lon != null) {
+      params.set('lat', String(coords.lat));
+      params.set('lon', String(coords.lon));
+      if (coords.area || coords.name) params.set('location_name', coords.area || coords.name);
+    }
+    return request(`/api/impact/${encodeURIComponent(profileId)}?${params.toString()}`);
+  },
+  logImpact: (payload, cityId, coords = null) => {
+    const params = new URLSearchParams({ city_id: cityId });
+    if (coords?.lat != null && coords?.lon != null) {
+      params.set('lat', String(coords.lat));
+      params.set('lon', String(coords.lon));
+      if (coords.area || coords.name) params.set('location_name', coords.area || coords.name);
+    }
+    return request(`/api/impact/log?${params.toString()}`, { method: 'POST', body: JSON.stringify(payload) });
+  },
   resetImpact: (profileId) => request(`/api/impact/${profileId}`, { method: 'DELETE' }),
   chat: (payload) => request('/api/chat', { method: 'POST', body: JSON.stringify(payload) }),
-  getCommunity: (cityId) => request(`/api/community/${cityId}`),
+  getCommunity: (cityId, coords = null) => {
+    const params = new URLSearchParams();
+    if (coords?.lat != null && coords?.lon != null) {
+      params.set('lat', String(coords.lat));
+      params.set('lon', String(coords.lon));
+      if (coords.area || coords.name) params.set('location_name', coords.area || coords.name);
+    }
+    const qs = params.toString();
+    return request(`/api/community/${encodeURIComponent(cityId)}${qs ? `?${qs}` : ''}`);
+  },
   postCommunity: (payload) => request('/api/community', { method: 'POST', body: JSON.stringify(payload) }),
 };

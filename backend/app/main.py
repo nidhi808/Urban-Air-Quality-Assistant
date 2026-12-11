@@ -11,6 +11,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -18,7 +19,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -912,6 +914,9 @@ async def compare_routes(req: RouteOptionRequest) -> RouteComparisonResponse:
 async def get_impact(
     profile_id: str,
     city_id: str = "mumbai",
+    lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
+    lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
+    location_name: Optional[str] = None,
     current_user: AuthenticatedUser = Depends(_require_authenticated_user),
 ) -> ImpactSummary:
     if profile_id != current_user.user_id:
@@ -920,7 +925,10 @@ async def get_impact(
     if not logs:
         return compute_impact_summary([])
     profile = load_profile(current_user.user_id, owner_user_id=current_user.user_id) or default_mumbai_family()
-    aq = await get_city_air_quality(city_id or profile.city_id)
+    if lat is not None and lon is not None:
+        aq = await _resolve_aq(city_id or profile.city_id, lat=lat, lon=lon, location_name=location_name)
+    else:
+        aq = await get_city_air_quality(city_id or profile.city_id)
     plan = generate_clean_air_action_plan(aq, profile)
     valid_members = [
         m for m in plan.member_plans if m.baseline_exposure is not None and m.adjusted_exposure is not None
@@ -934,13 +942,23 @@ async def get_impact(
 async def log_impact_action(
     entry: ActionLogInput,
     city_id: str = "mumbai",
+    lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
+    lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
+    location_name: Optional[str] = None,
     current_user: AuthenticatedUser = Depends(_require_authenticated_mutation),
 ) -> ImpactSummary:
     if "profile_id" in entry.model_fields_set and entry.profile_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="Forbidden: cannot log impact records for another user.")
     server_entry = entry.model_copy(update={"profile_id": current_user.user_id})
     add_action_log(server_entry)
-    return await get_impact(current_user.user_id, city_id=city_id, current_user=current_user)
+    return await get_impact(
+        current_user.user_id,
+        city_id=city_id,
+        lat=lat,
+        lon=lon,
+        location_name=location_name,
+        current_user=current_user,
+    )
 
 
 @app.delete("/api/impact/{profile_id}", response_model=ImpactSummary)
@@ -981,10 +999,19 @@ async def chat_assistant(req: ChatRequest, request: Request) -> ChatResponse:
 
 
 @app.get("/api/community/{city_id}")
-def get_community_reports(city_id: str) -> Dict[str, object]:
-    reports = list_community_reports(city_id)
+def get_community_reports(
+    city_id: str,
+    lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
+    lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
+    radius_km: float = Query(35.0, gt=0.0, le=200.0),
+    location_name: Optional[str] = None,
+) -> Dict[str, object]:
+    reports = list_community_reports(city_id, lat=lat, lon=lon, radius_km=radius_km)
     return {
         "city_id": city_id,
+        "location_name": location_name,
+        "latitude": lat,
+        "longitude": lon,
         "reports": reports,
         "disclosure": "User-submitted neighbourhood observations are unverified crowdsourced reports and shown separately from official ground-monitoring stations.",
     }
@@ -1008,3 +1035,32 @@ def ingest_iot_reading(reading: IoTReadingInput) -> Dict[str, str]:
         rh=reading.humidity_pct,
     )
     return {"status": "recorded", "note": "Physical indoor sensor reading saved for profile."}
+
+
+def _mount_spa_routes(target_app: FastAPI, dist_dir: Optional[Path] = None) -> bool:
+    """Serve prebuilt Vite SPA assets from FastAPI in single-container PaaS deployments."""
+    root_dist = (dist_dir or (ROOT_DIR / "frontend" / "dist")).resolve()
+    index_file = root_dist / "index.html"
+    if not index_file.is_file():
+        return False
+
+    assets_dir = root_dist / "assets"
+    if assets_dir.is_dir():
+        target_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa_assets")
+
+    @target_app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa_fallback(full_path: str):
+        cleaned = (full_path or "").lstrip("/")
+        if cleaned == "api" or cleaned.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+        if cleaned:
+            candidate = (root_dist / cleaned).resolve()
+            if candidate.is_relative_to(root_dist) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index_file)
+
+    return True
+
+
+if settings.serve_spa_static:
+    _mount_spa_routes(app)

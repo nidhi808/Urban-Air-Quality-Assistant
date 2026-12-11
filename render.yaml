@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: vayumitra-air-quality
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SERVE_SPA_STATIC
+        value: "true"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: SESSION_COOKIE_SAMESITE
+        value: lax
+      - key: UVICORN_WORKERS
+        value: "1"
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: ALLOWED_FRONTEND_ORIGINS
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: OPENAQ_API_KEY
+        sync: false
+      - key: DATA_GOV_IN_API_KEY
+        sync: false
+      - key: WAQI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: DATABASE_URL
+        value: sqlite:////app/data/urban_aq.db
+      - key: REDIS_URL
+        sync: false

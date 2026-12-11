@@ -22,15 +22,22 @@ export default function CommunityScreen({ cityId, aq, liveCoords, user, onOpenAu
   const [note, setNote] = useState('');
   const [submitError, setSubmitError] = useState('');
 
+  const activeCoords =
+    liveCoords?.lat != null && liveCoords?.lon != null
+      ? { lat: liveCoords.lat, lon: liveCoords.lon, name: liveCoords.area || liveCoords.name || aq?.city_name }
+      : aq?.latitude != null && aq?.longitude != null
+      ? { lat: aq.latitude, lon: aq.longitude, name: aq.city_name }
+      : null;
+
   const load = async () => {
-    const res = await api.getCommunity(cityId);
+    const res = await api.getCommunity(cityId, activeCoords);
     setReports(res.reports || []);
     setDisclosure(res.disclosure || '');
   };
 
   useEffect(() => {
     load();
-  }, [cityId]);
+  }, [cityId, activeCoords?.lat, activeCoords?.lon]);
 
   const submitReport = async (e) => {
     e.preventDefault();
@@ -43,11 +50,14 @@ export default function CommunityScreen({ cityId, aq, liveCoords, user, onOpenAu
     setSubmitError('');
     try {
       await api.postCommunity({
-        city_id: cityId,
+        city_id: activeCoords ? `coords_${cityId}` : cityId,
         neighborhood: neighborhood.trim(),
         observation_type: observationType,
         severity,
         note,
+        lat: activeCoords?.lat ?? null,
+        lon: activeCoords?.lon ?? null,
+        location_name: activeCoords?.name ?? null,
       });
       setNeighborhood('');
       setNote('');
@@ -179,8 +189,8 @@ export default function CommunityScreen({ cityId, aq, liveCoords, user, onOpenAu
           </div>
 
           {(() => {
-            const base = liveCoords
-              ? [liveCoords.lat, liveCoords.lon]
+            const base = activeCoords
+              ? [activeCoords.lat, activeCoords.lon]
               : CITY_CENTERS[cityId] || [19.076, 72.8777];
             const stLat = aq?.station?.latitude || base[0];
             const stLng = aq?.station?.longitude || base[1];
@@ -210,11 +220,11 @@ export default function CommunityScreen({ cityId, aq, liveCoords, user, onOpenAu
             const markers = [
               ...verifiedMarkers,
               ...reports.map((r, i) => ({
-                lat: base[0] + (((i % 3) - 1) * 0.015 + 0.008),
-                lng: base[1] + (((Math.floor(i / 3) % 3) - 1) * 0.015 - 0.008),
+                lat: r.latitude ?? base[0] + (((i % 3) - 1) * 0.015 + 0.008),
+                lng: r.longitude ?? base[1] + (((Math.floor(i / 3) % 3) - 1) * 0.015 - 0.008),
                 title: `${r.neighborhood} (${r.observation_type.replace('_', ' ')})`,
-                badge: r.source_badge,
-                detail: `Severity: ${r.severity}${r.note ? ` · ${r.note}` : ''}`,
+                badge: r.distance_km != null ? `${r.source_badge} · ${r.distance_km} km` : r.source_badge,
+                detail: `Severity: ${r.severity}${r.location_name ? ` · ${r.location_name}` : ''}${r.note ? ` · ${r.note}` : ''}`,
                 color: '#f59e0b',
                 radius: 9,
               })),

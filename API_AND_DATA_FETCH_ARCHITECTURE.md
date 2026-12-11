@@ -196,16 +196,26 @@ flowchart TD
 - **Desktop / laptop browsers (without GPS chips):** Browsers estimate location using **Wi-Fi / ISP IP geolocation**, which may be `2–15 km` off depending on the ISP node. For exact locality accuracy on desktop, use **Area Search** or **Region / Pincode** (e.g., `421601`).
 - **Denied GPS permission:** Falls back gracefully to the default city without breaking UI load.
 
-### 6.3 Remaining Location-Scoping & Upstream Caveats
+### 6.3 Location-Scoping, Cache Precision & Upstream Caveats
 1. **Staleness & sensor-lag independence:** Individual sensors `> 6h` old are dropped; live pollutants on the same station may report slightly staggered timestamps (e.g., `PM10` updated 75 minutes before gas sensors).
 2. **Upstream unit metadata anomalies:** Any OpenAQ sensor with unknown/missing unit tags returns `N/A` (`unverified_unit`); low-magnitude `"ppb"` CO feeds are converted faithfully at 4 decimals (`ppb -> mg/m³`) with `Raw feed` provenance and a data-quality flag rather than heuristic scaling.
-3. **`Community` & `Impact` tab scoping:** While Dashboard, Routine, Indoor, History, Trends, Forecast, and Chat use exact `(lat, lon)`, [`CommunityScreen.jsx`](frontend/src/components/CommunityScreen.jsx) reports and [`ImpactScreen.jsx`](frontend/src/components/ImpactScreen.jsx) summaries remain keyed by preset `city_id` (`mumbai`, `delhi`, `pune`, `bengaluru`, `nashik`, `thane`, `vasind`).
-4. **Coordinate cache buckets:** Live overview caches bucket coordinates at 2 decimals (`~1.1 km` cell, `600s` TTL; bypassed via **Refresh**), while Historical (`1800s`) and Monthly Trends (`21600s`) bucket at 3 decimals (`~110 m` cell).
+3. **`Community` & `Impact` coordinate resolution:** Both `GET /api/impact/{profile_id}` / `POST /api/impact/log` and `GET /api/community/{city_id}` / `POST /api/community` accept `lat`, `lon`, and `location_name`. Impact summaries resolve exposure baselines against exact `(lat, lon)` when provided; Community submissions persist `latitude`, `longitude`, and `location_name` and filter nearby reports within `35 km` (without mixing unrelated preset cities like Mumbai into custom GPS locations such as Nagpur). Legacy coordinate-less community rows still match preset city centers within `35 km`.
+4. **Uniform coordinate cache buckets (`~110 m` grid):** Live overview (`aq:coords:v4:*`, `600s` TTL; bypassed via **Refresh**), Historical (`aq:hist:v2:*`, `1800s`), and Monthly Trends (`aq:monthly:v3:*`, `21600s`) all bucket coordinates at 3 decimal places (`~110 m` resolution).
 
 ---
 
 ## 7. Production Deployment Requirements Summary
 
-- **Docker Stack ([`docker-compose.yml`](docker-compose.yml)):** `backend` (`python:3.12-slim` + `libgomp1`, [`requirements.txt`](backend/requirements.txt) incl. `xgboost-cpu==3.4.1` & `argon2-cffi`, `UVICORN_WORKERS=1` for SQLite WAL safety) + `web` (`node:22-alpine` → `nginx:1.27-alpine` on port `80`).
-- **Mounted Directories:** `./data:/app/data` (`rw` for SQLite `urban_aq.db`) and `./ml_artifacts:/app/ml_artifacts:ro` (`pm25_forecaster.joblib`, `forecaster_metrics.json`, etc.).
-- **Fail-Closed Production `.env` Checks ([`main.py`](backend/app/main.py)):** Under `APP_ENV=production`, public HTTPS deployments must configure `SESSION_COOKIE_SECURE=true` (behind TLS), explicit `ALLOWED_FRONTEND_ORIGINS` (never wildcard `*` with credentials), explicit `ALLOWED_HOSTS`, and a non-empty `IOT_DEVICE_TOKEN` if `ENABLE_IOT_INGESTION=true`. Scale `UVICORN_WORKERS > 1` only with external **PostgreSQL** (`DATABASE_URL`) and **Redis** (`REDIS_URL`).
+- **Option A — Single-Container PaaS / Low-RAM Deploy (Recommended for Low-Spec Laptops & Render/Railway/Fly):** Root [`Dockerfile`](Dockerfile) builds `frontend/dist` (`node:22-alpine`) into a single `python:3.12-slim` image with `SERVE_SPA_STATIC=true`, serving both `/api/*` and React SPA routes on `${PORT:-8000}` from one same-origin URL (minimal RAM, zero CORS split-domain cookie issues). Ready-to-use Render Blueprint provided in [`render.yaml`](render.yaml).
+- **Option B — Two-Container VPS Stack ([`docker-compose.yml`](docker-compose.yml)):** `backend` (`python:3.12-slim` + `libgomp1`, [`requirements.txt`](backend/requirements.txt) incl. `xgboost-cpu==3.4.1` & `argon2-cffi`, `UVICORN_WORKERS=1` for SQLite WAL safety) + `web` (`node:22-alpine` → `nginx:1.27-alpine` on port `80`).
+- **Mounted Directories (Compose / Persistent Disk):** `./data:/app/data` (`rw` for SQLite `urban_aq.db`) and `./ml_artifacts:/app/ml_artifacts:ro` (`pm25_forecaster.joblib`, `forecaster_metrics.json`, etc.).
+- **Note on Gitignored Artifacts ([`.gitignore`](.gitignore)):** `.joblib` models and `.db` files are excluded from Git by default; copy `ml_artifacts/` onto your target server (or attach persistent storage) so live forecasts run XGBoost instead of CAMS fallback.
+- **Startup Validation vs. Warnings Under `APP_ENV=production` ([`main.py`](backend/app/main.py)):**
+  - **Aborts startup (`RuntimeError` — fail-closed):**
+    1. `SESSION_COOKIE_SAMESITE=none` without `SESSION_COOKIE_SECURE=true`.
+    2. `ENABLE_IOT_INGESTION=true` with an empty `IOT_DEVICE_TOKEN`.
+    3. `ALLOWED_FRONTEND_ORIGINS` set to `"*"` while `FRONTEND_ORIGIN` is empty (note: individual wildcard `*` entries are skipped with a warning because `allow_credentials=True`; if `FRONTEND_ORIGIN` is configured, startup continues).
+  - **Logs startup warnings only (startup continues):**
+    1. `SESSION_COOKIE_SECURE=false` with `SameSite=lax` (intended solely for local HTTP Docker previews, not public HTTPS).
+    2. `ALLOWED_HOSTS="*"` (recommended to restrict to explicit hostnames in public deployments, though not blocked at startup).
+- **Multi-Worker Scaling:** Keep `UVICORN_WORKERS=1` with SQLite; increase workers only when backed by external **PostgreSQL** (`DATABASE_URL`) and **Redis** (`REDIS_URL`).

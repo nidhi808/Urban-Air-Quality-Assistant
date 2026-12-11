@@ -12,7 +12,8 @@ from typing import Dict, List, Optional
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-from app.config import ROOT_DIR, get_settings
+from app.config import CITIES, ROOT_DIR, get_settings
+from app.data_providers.validator import haversine_km
 from app.schemas import (
     EXPOSURE_ONLY_ACTION_IDS,
     NO_IDLING_ACTION_ID,
@@ -93,6 +94,9 @@ class CommunityReportRow(Base):
     observation_type = Column(String(64), nullable=False)
     severity = Column(String(32), default="moderate")
     note = Column(Text, default="")
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
+    location_name = Column(String(120), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(IST))
 
 
@@ -175,9 +179,15 @@ def init_db() -> None:
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_household_profiles_owner_user_id ON household_profiles (owner_user_id)"))
     if "community_reports" in table_names:
         cols = {col["name"] for col in inspector.get_columns("community_reports")}
-        if "author_user_id" not in cols:
-            with _ENGINE.begin() as conn:
+        with _ENGINE.begin() as conn:
+            if "author_user_id" not in cols:
                 conn.execute(text("ALTER TABLE community_reports ADD COLUMN author_user_id VARCHAR(64)"))
+            if "latitude" not in cols:
+                conn.execute(text("ALTER TABLE community_reports ADD COLUMN latitude FLOAT"))
+            if "longitude" not in cols:
+                conn.execute(text("ALTER TABLE community_reports ADD COLUMN longitude FLOAT"))
+            if "location_name" not in cols:
+                conn.execute(text("ALTER TABLE community_reports ADD COLUMN location_name VARCHAR(120)"))
     if "action_logs" in table_names:
         action_cols = {col["name"] for col in inspector.get_columns("action_logs")}
         if "duration_minutes" not in action_cols:
@@ -294,6 +304,9 @@ def add_community_report(report: CommunityReportInput, author_user_id: Optional[
             observation_type=report.observation_type,
             severity=report.severity,
             note=report.note,
+            latitude=report.lat,
+            longitude=report.lon,
+            location_name=report.location_name,
         )
         db.add(row)
         db.commit()
@@ -305,14 +318,60 @@ def add_community_report(report: CommunityReportInput, author_user_id: Optional[
             "observation_type": row.observation_type,
             "severity": row.severity,
             "note": row.note,
+            "latitude": row.latitude,
+            "longitude": row.longitude,
+            "location_name": row.location_name,
             "author_verified": bool(row.author_user_id),
             "source_badge": "Community Observation (Unverified Crowdsourced)",
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
 
 
-def list_community_reports(city_id: str) -> List[Dict]:
+def list_community_reports(
+    city_id: str,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_km: float = 35.0,
+) -> List[Dict]:
     with _session() as db:
+        if lat is not None and lon is not None:
+            # Query recent reports across locations and keep records within radius_km of target coords
+            candidates = db.query(CommunityReportRow).order_by(CommunityReportRow.id.desc()).limit(200).all()
+            out: List[Dict] = []
+            for r in candidates:
+                r_lat = r.latitude
+                r_lon = r.longitude
+                if r_lat is not None and r_lon is not None:
+                    dist = haversine_km(lat, lon, r_lat, r_lon)
+                else:
+                    # Legacy coordinate-less report: check preset city center distance if available
+                    preset = CITIES.get((r.city_id or "").lower())
+                    if not preset:
+                        continue
+                    dist = haversine_km(lat, lon, preset.latitude, preset.longitude)
+                if dist > radius_km:
+                    continue
+                out.append(
+                    {
+                        "id": r.id,
+                        "city_id": r.city_id,
+                        "neighborhood": r.neighborhood,
+                        "observation_type": r.observation_type,
+                        "severity": r.severity,
+                        "note": r.note,
+                        "latitude": r.latitude,
+                        "longitude": r.longitude,
+                        "location_name": r.location_name,
+                        "distance_km": dist,
+                        "author_verified": bool(r.author_user_id),
+                        "source_badge": "Community Observation (Unverified Crowdsourced)",
+                        "created_at": r.created_at.isoformat() if r.created_at else None,
+                    }
+                )
+                if len(out) >= 25:
+                    break
+            return out
+
         rows = (
             db.query(CommunityReportRow)
             .filter(CommunityReportRow.city_id == city_id.lower())
@@ -328,6 +387,9 @@ def list_community_reports(city_id: str) -> List[Dict]:
                 "observation_type": r.observation_type,
                 "severity": r.severity,
                 "note": r.note,
+                "latitude": getattr(r, "latitude", None),
+                "longitude": getattr(r, "longitude", None),
+                "location_name": getattr(r, "location_name", None),
                 "author_verified": bool(r.author_user_id),
                 "source_badge": "Community Observation (Unverified Crowdsourced)",
                 "created_at": r.created_at.isoformat() if r.created_at else None,

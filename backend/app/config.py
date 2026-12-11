@@ -131,6 +131,7 @@ class Settings(BaseSettings):
     refresh_rate_limit_per_min: int = 10
     trusted_proxy_hosts: str = "*"
     allowed_hosts: str = "*"
+    serve_spa_static: bool = False
 
 
 @lru_cache

@@ -422,3 +422,178 @@ def test_aggregator_preserves_city_coords_separate_from_station_and_ml_cams():
     assert "XGBoost" in ov.ml_forecast.model_name
     # CAMS forecast predicts modeled CAMS trajectory, not physical station PM2.5 blended
     assert "CAMS" in (ov.ml_forecast.data_provenance or "")
+
+
+def test_community_and_impact_custom_coords_and_3dec_cache_bucket(tmp_path):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    import app.db.database as db_mod
+    from app.data_providers.aggregator import get_air_quality_by_coords
+    from app.schemas import ActionLogInput, CommunityReportInput
+
+    # 1. Verify 3-decimal (~110m) coordinate cache key separation instead of 2-decimal (~1.1km)
+    captured_keys: list[tuple[str, str]] = []
+
+    async def _fake_fetch_overview(location_id: str, cache_key: str, **_kw):
+        captured_keys.append((location_id, cache_key))
+        return AirQualityOverview(
+            city_id=location_id,
+            city_name="Custom",
+            state="Maharashtra",
+            latitude=19.406,
+            longitude=73.261,
+            source_tier=DataSourceTier.CAMS_MODEL,
+            freshness=FreshnessStatus.FORECAST,
+            is_ground_measured=False,
+            station=StationMetadata(station_name="CAMS", provider="Open-Meteo"),
+            pollutants=PollutantSet(pm25=30.0),
+            naqi=50,
+            naqi_category="Good",
+            naqi_validity_note="Test",
+            weather=WeatherSnapshot(),
+            ml_forecast={"model_name": "anchored_cams_meteorology_baseline"},
+        )
+
+    async def _run_coords():
+        with patch("app.data_providers.aggregator._fetch_overview", side_effect=_fake_fetch_overview):
+            await get_air_quality_by_coords(19.4063, 73.2610, name="Spot A")
+            await get_air_quality_by_coords(19.4099, 73.2649, name="Spot B")
+
+    asyncio.run(_run_coords())
+    assert len(captured_keys) == 2
+    assert captured_keys[0] != captured_keys[1]
+    assert captured_keys[0][1].startswith("aq:coords:v4:19.406:73.261:")
+    assert captured_keys[1][1].startswith("aq:coords:v4:19.41:73.265:")
+
+    # 2. Verify Community radius filtering & Impact coordinate resolution using isolated SQLite DB
+    db_file = tmp_path / "test_wp12_coords.db"
+    engine = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with patch.object(db_mod, "_ENGINE", engine), patch.object(db_mod, "_SessionLocal", SessionLocal):
+        try:
+            # Add reports for Mumbai (legacy no coords), Vasind, and Nagpur
+            db_mod.add_community_report(
+                CommunityReportInput(city_id="mumbai", neighborhood="Dadar TT", observation_type="traffic_idling"),
+                author_user_id="u1",
+            )
+            db_mod.add_community_report(
+                CommunityReportInput(
+                    city_id="vasind",
+                    neighborhood="Vasind Station",
+                    observation_type="smoky_evening",
+                    lat=19.4063,
+                    lon=73.2610,
+                    location_name="Vasind",
+                ),
+                author_user_id="u1",
+            )
+            db_mod.add_community_report(
+                CommunityReportInput(
+                    city_id="coords_mumbai",
+                    neighborhood="Sitabuldi Square",
+                    observation_type="construction_dust",
+                    severity="high",
+                    lat=21.1458,
+                    lon=79.0882,
+                    location_name="Nagpur",
+                ),
+                author_user_id="u1",
+            )
+
+            # Querying Nagpur coords MUST isolate Nagpur reports (excluding Mumbai & Vasind > 35km away)
+            client = TestClient(main_mod.app)
+            r_comm = client.get("/api/community/mumbai?lat=21.1458&lon=79.0882&location_name=Nagpur")
+            assert r_comm.status_code == 200
+            reps = r_comm.json()["reports"]
+            assert len(reps) == 1
+            assert reps[0]["neighborhood"] == "Sitabuldi Square"
+            assert reps[0]["latitude"] == 21.1458
+            assert reps[0]["longitude"] == 79.0882
+            assert reps[0]["location_name"] == "Nagpur"
+
+            # Impact endpoint with lat/lon must call _resolve_aq with custom Nagpur coordinates (not Mumbai preset!)
+            db_mod.add_action_log(ActionLogInput(profile_id="u_nagpur", action_id="certified_hepa_monitor", duration_minutes=60.0))
+            user_nagpur = main_mod.AuthenticatedUser(user_id="u_nagpur")
+            main_mod.app.dependency_overrides[main_mod._require_authenticated_user] = lambda: user_nagpur
+            seen_resolve_args: list[tuple] = []
+
+            async def _fake_resolve_aq(cid, lat=None, lon=None, location_name=None, **_kw):
+                seen_resolve_args.append((cid, lat, lon, location_name))
+                return AirQualityOverview(
+                    city_id=cid,
+                    city_name=location_name or "Nagpur",
+                    state="Maharashtra",
+                    latitude=lat,
+                    longitude=lon,
+                    source_tier=DataSourceTier.CAMS_MODEL,
+                    freshness=FreshnessStatus.FORECAST,
+                    is_ground_measured=False,
+                    station=StationMetadata(station_name="CAMS", provider="Open-Meteo"),
+                    pollutants=PollutantSet(pm25=85.0),
+                    naqi=180,
+                    naqi_category="Moderate",
+                    naqi_validity_note="Test",
+                    weather=WeatherSnapshot(),
+                    ml_forecast={"model_name": "anchored_cams_meteorology_baseline"},
+                )
+
+            try:
+                with patch("app.main._resolve_aq", side_effect=_fake_resolve_aq):
+                    r_imp = client.get("/api/impact/u_nagpur?city_id=mumbai&lat=21.1458&lon=79.0882&location_name=Nagpur")
+                    assert r_imp.status_code == 200
+                    assert len(seen_resolve_args) == 1
+                    assert seen_resolve_args[0] == ("mumbai", 21.1458, 79.0882, "Nagpur")
+            finally:
+                main_mod.app.dependency_overrides.pop(main_mod._require_authenticated_user, None)
+        finally:
+            engine.dispose()
+
+
+def test_single_container_spa_serving_and_cloud_manifests(tmp_path):
+    from pathlib import Path
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    repo_root = Path(__file__).resolve().parents[2]
+    root_df = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+    render_yaml = (repo_root / "render.yaml").read_text(encoding="utf-8")
+
+    assert "node:22-alpine" in root_df
+    assert "python:3.12-slim" in root_df
+    assert "SERVE_SPA_STATIC=true" in root_df
+    assert "USER appuser" in root_df
+    assert "${PORT:-8000}" in root_df
+    assert "/api/health" in root_df
+    assert "dockerfilePath: ./Dockerfile" in render_yaml
+    assert "healthCheckPath: /api/health" in render_yaml
+
+    # Verify _mount_spa_routes serves index.html, static assets, keeps /api/* 404, and blocks traversal
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("<html><body>VayuMitra SPA</body></html>", encoding="utf-8")
+    (assets / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    outside_secret = tmp_path / "secret.txt"
+    outside_secret.write_text("top-secret", encoding="utf-8")
+
+    spa_app = FastAPI()
+
+    @spa_app.get("/api/health")
+    def _health():
+        return {"status": "ok"}
+
+    assert main_mod._mount_spa_routes(spa_app, dist_dir=dist) is True
+    c = TestClient(spa_app)
+
+    assert c.get("/api/health").json() == {"status": "ok"}
+    assert c.get("/api/nonexistent").status_code == 404
+    assert "VayuMitra SPA" in c.get("/").text
+    assert "VayuMitra SPA" in c.get("/routine").text
+    assert "VayuMitra SPA" in c.get("/some-unknown-route").text
+    assert "console.log('ok')" in c.get("/assets/app.js").text
+    # Traversal attempt outside dist falls back cleanly or never reads outside_secret
+    trav = c.get("/../secret.txt")
+    assert "top-secret" not in trav.text

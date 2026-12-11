@@ -130,7 +130,7 @@ export default function App() {
 
       const planPromise = api.getActionPlan(effectiveCity, updatedProf, resolvedCoords);
       const impactPromise = activeUser?.user_id
-        ? api.getImpact(activeUser.user_id, effectiveCity)
+        ? api.getImpact(activeUser.user_id, effectiveCity, resolvedCoords)
         : Promise.resolve(null);
       const [planData, impactData] = await Promise.all([planPromise, impactPromise]);
       setPlan(planData);
@@ -315,7 +315,8 @@ export default function App() {
     try {
       const res = await api.logImpact(
         { ...payload, profile_id: user.user_id },
-        cityId
+        cityId,
+        liveCoords
       );
       setImpact(res);
       return true;
@@ -420,28 +421,46 @@ export default function App() {
             </button>
 
             <span className="text-xs text-slate-400">City:</span>
-            <select
-              value={cityId}
-              onChange={(e) => handleCityChange(e.target.value)}
-              className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-sm font-medium text-white"
-            >
-              {(cities.length > 0
-                ? cities
-                : [
-                    { id: 'mumbai', name: 'Mumbai' },
-                    { id: 'delhi', name: 'Delhi' },
-                    { id: 'pune', name: 'Pune' },
-                    { id: 'bengaluru', name: 'Bengaluru' },
-                    { id: 'nashik', name: 'Nashik' },
-                    { id: 'thane', name: 'Thane' },
-                    { id: 'vasind', name: 'Vasind' },
-                  ]
-              ).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+            {(() => {
+              const lowerAqName = (aq?.city_name || '').toLowerCase();
+              const isPresetCityMatch =
+                !liveCoords ||
+                ['delhi', 'mumbai', 'pune', 'bengaluru', 'nashik', 'thane', 'vasind'].some((c) =>
+                  lowerAqName.includes(c)
+                );
+              const selectValue = isPresetCityMatch ? cityId : '__custom__';
+              return (
+                <select
+                  value={selectValue}
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') handleCityChange(e.target.value);
+                  }}
+                  className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-sm font-medium text-white"
+                >
+                  {!isPresetCityMatch && (
+                    <option value="__custom__">
+                      Custom: {liveCoords?.area || liveCoords?.name || aq?.city_name || 'GPS Location'}
+                    </option>
+                  )}
+                  {(cities.length > 0
+                    ? cities
+                    : [
+                        { id: 'mumbai', name: 'Mumbai' },
+                        { id: 'delhi', name: 'Delhi' },
+                        { id: 'pune', name: 'Pune' },
+                        { id: 'bengaluru', name: 'Bengaluru' },
+                        { id: 'nashik', name: 'Nashik' },
+                        { id: 'thane', name: 'Thane' },
+                        { id: 'vasind', name: 'Vasind' },
+                      ]
+                  ).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              );
+            })()}
 
             {user ? (
               <div className="flex items-center gap-2 ml-1 pl-2 border-l border-slate-800">

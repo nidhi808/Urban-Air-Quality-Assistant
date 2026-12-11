@@ -93,3 +93,16 @@ test('DashboardScreen.jsx wires resolveTrendLocation and explicit date/partial l
   assert.equal(jsx.includes('latest_partial_month'), true);
   assert.equal(jsx.includes('liveCoords?.lat ?? aq.station?.latitude'), false);
 });
+
+test('Impact, Community, and App custom-location wiring passes coords cleanly', () => {
+  const apiJs = readFileSync(new URL('../api.js', import.meta.url), 'utf8');
+  const appJsx = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
+  const commJsx = readFileSync(new URL('../components/CommunityScreen.jsx', import.meta.url), 'utf8');
+
+  assert.match(apiJs, /getImpact:.*coords\s*=\s*null/);
+  assert.match(apiJs, /logImpact:.*coords\s*=\s*null/);
+  assert.match(apiJs, /getCommunity:.*coords\s*=\s*null/);
+  assert.equal(appJsx.includes('__custom__'), true);
+  assert.equal(commJsx.includes('r.latitude ??'), true);
+  assert.equal(commJsx.includes('r.longitude ??'), true);
+});
