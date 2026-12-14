@@ -1,10 +1,20 @@
 # 🌬️ VayuMitra — Urban Air Quality Assistant
 
+[![Live App](https://img.shields.io/badge/Live%20Demo-Azure%20HTTPS-0ea5e9?style=for-the-badge)](https://20-193-248-182.sslip.io)
+[![API Health](https://img.shields.io/badge/API%20Health-Live%20OK-10b981?style=for-the-badge)](https://20-193-248-182.sslip.io/api/health)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.12-009688?style=for-the-badge)](https://20-193-248-182.sslip.io/api/ml/metrics)
+
+> **🌐 Live Deployed App:** **https://20-193-248-182.sslip.io**  
+> **🩺 Live API Health:** **https://20-193-248-182.sslip.io/api/health**  
+> **📊 Live ML Benchmarks:** **https://20-193-248-182.sslip.io/api/ml/metrics**  
+> Deployed on **Microsoft Azure (`Standard_B2als_v2`, Central India, Ubuntu 24.04)** using **Docker Compose (`FastAPI + Nginx`)** behind **Caddy automatic Let's Encrypt HTTPS**.
+
 **From AQI Awareness to Personal Air Quality Action Intelligence** — a full-stack, location-aware, GenAI decision-support platform that translates real-time outdoor air quality, meteorology, and household profiles into actionable daily schedules, physics-grounded indoor air interventions, sustainable lifestyle choices, and quantified environmental/exposure impact.
 
 ---
 
 ## 📖 Table of Contents
+- [🌐 Live Deployment](#-live-deployment)
 - [📌 Project Overview](#-project-overview)
 - [✨ Key Features](#-key-features)
 - [🏗️ System Architecture](#️-system-architecture)
@@ -18,6 +28,19 @@
 - [🧪 Testing & Verification](#-testing--verification)
 - [⚠️ Scientific Scope & Honest Boundaries](#️-scientific-scope--honest-boundaries)
 - [📚 Additional Documentation](#-additional-documentation)
+
+---
+
+## 🌐 Live Deployment
+
+| Resource | URL / Details |
+| :--- | :--- |
+| **Live Web App (HTTPS)** | **https://20-193-248-182.sslip.io** |
+| **Health Endpoint** | **https://20-193-248-182.sslip.io/api/health** |
+| **ML Metrics Endpoint** | **https://20-193-248-182.sslip.io/api/ml/metrics** |
+| **Cloud Host** | Microsoft Azure (`Standard_B2als_v2`, 2 vCPU, 4 GiB RAM, Central India) |
+| **TLS & Reverse Proxy** | Caddy `2.6.2` (Let's Encrypt auto-HTTPS) → Nginx `1.27-alpine` → FastAPI + Uvicorn |
+| **Runtime Cache & DB** | `l1_memory+l2_redis` cache + SQLite WAL persistent volume (`data/urban_aq.db`) |
 
 ---
 
@@ -58,7 +81,9 @@ Standard AQI dashboards tell families *"Today's AQI is 350 — wear an N95 mask"
 
 ```mermaid
 flowchart LR
-    Browser["User Browser - React 19 + Vite SPA"] -->|Port 80 HTTP| Nginx["web Container - nginx:1.27-alpine"]
+    Browser["User Browser - React 19 + Vite SPA"] -->|"Port 443 HTTPS (Production)"| Caddy["Caddy TLS Proxy - Let's Encrypt"]
+    Caddy -->|"127.0.0.1:8080"| Nginx["web Container - nginx:1.27-alpine"]
+    Browser -->|"Port 80 HTTP (Local Docker)"| Nginx
 
     subgraph DockerNet["Docker Compose Network"]
         Nginx -->|"Static SPA / and /assets/"| StaticSPA["React Bundle /usr/share/nginx/html"]
@@ -67,7 +92,7 @@ flowchart LR
 
     Backend -->|"SQLAlchemy ORM + WAL"| SQLite["Persistent Volume ./data/urban_aq.db"]
     Backend -->|"Read-Only Joblib + Metrics"| ML["Volume ./ml_artifacts:ro - XGBoost CPU 3.4.1"]
-    Backend -->|"L1 TTLCache + Optional L2"| Redis["Optional Redis Cache"]
+    Backend -->|"L1 TTLCache + L2 Redis"| Redis["Redis Cache"]
     Backend -->|"Live AQI + Weather + Geocode"| APIs["CPCB OGD · OpenAQ v3 · WAQI · Open-Meteo · India Post"]
     Backend -->|"Verified ID Tokens + Grounded Chat"| Google["Google OAuth2 + Gemini API"]
 ```
@@ -171,6 +196,9 @@ Urban-Air-Quality-Assistant/
 ├── .env.example                            # Environment variable template (API keys, auth, Google Sign-In)
 ├── .dockerignore                           # Excludes .env, .venv, tests, local wheels, DBs from Docker context
 ├── docker-compose.yml                      # Multi-container backend (:8000) + Nginx web (:80) orchestration
+├── Dockerfile                              # Single-container build (Node SPA + FastAPI, SERVE_SPA_STATIC=true)
+├── render.yaml                             # Single-container PaaS deployment blueprint
+├── API_AND_DATA_FETCH_ARCHITECTURE.md      # API data pipelines, cadence, GPS/city resolution & production validator
 ├── PROJECT_PLAN.md                         # Problem statement, datasets & research methodology
 ├── PROJECT_TECHNICAL_HANDOFF.md            # Evidence-based codebase audit & reviewer handoff
 ├── DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md # Detailed Mermaid diagrams, Docker, SQLite & WSL2 Kali guide
@@ -191,13 +219,13 @@ Urban-Air-Quality-Assistant/
 │   │   ├── engines/                        # naqi, indoor_advisor, exposure, routine_planner, route_scorer, impact, sustainability
 │   │   ├── ml/                             # features, predictor, train_forecaster, indoor_model
 │   │   └── rag/                            # assistant, retriever, knowledge_base/scientific_corpus.json
-│   └── tests/                              # 11 pytest suites (83 tests total)
+│   └── tests/                              # Pytest suites (auth, ML, data integrity, routes, DB)
 ├── frontend/
 │   ├── Dockerfile                          # Multi-stage node:22-alpine build -> nginx:1.27-alpine
 │   └── src/
-│       ├── App.jsx / api.js                # Root 7-tab app & CSRF-aware API client
+│       ├── App.jsx / api.js                # Root SPA shell & CSRF-aware API client
 │       ├── context/AuthContext.jsx         # Auth & Google Sign-In state provider
-│       ├── components/                     # Dashboard, Indoor, Routine, Sustainable, Impact, Chat, Community, AuthPanel, LocationPicker, AirQualityMap
+│       ├── components/                     # Dashboard, Indoor, Routine, Sustainable, Impact, Weather, Chat, Community, AuthPanel, LocationPicker, AirQualityMap
 │       └── utils/                          # Helper modules + Node test suites
 ├── ml_artifacts/                           # Pre-trained pm25_forecaster.joblib & forecaster_metrics.json
 └── nginx/nginx.conf                        # Reverse proxy (/api/ -> backend:8000) & SPA fallback
@@ -235,12 +263,26 @@ Urban-Air-Quality-Assistant/
    ```
    Open `http://localhost:5173`.
 
+### Option 3 — Cloud VM Deployment (Azure / Ubuntu + Caddy HTTPS)
+The live deployment at **https://20-193-248-182.sslip.io** runs this stack on an Ubuntu 24.04 Azure VM (`Standard_B2als_v2`):
+1. Install Docker (`docker.io`, `docker-compose-v2`) and `caddy`, then clone the repository and copy `.env`, `ml_artifacts/`, and `data/urban_aq.db`.
+2. In `.env`, configure production HTTPS variables:
+   - `APP_ENV=production`
+   - `SESSION_COOKIE_SECURE=true`
+   - `FRONTEND_ORIGIN=https://<your-domain-or-sslip-host>`
+   - `ALLOWED_FRONTEND_ORIGINS=https://<your-domain-or-sslip-host>`
+   - `ALLOWED_HOSTS=<your-domain-or-sslip-host>,<vm-ip>,localhost,127.0.0.1`
+3. Bind `web` to `127.0.0.1:8080:80` via `docker-compose.override.yml`, reverse-proxy `127.0.0.1:8080` through `/etc/caddy/Caddyfile` for automatic Let's Encrypt TLS, and launch with `docker compose up -d --build --wait`.
+
+### Option 4 — Single-Container PaaS (`Dockerfile` / `render.yaml`)
+For single-container cloud hosts (e.g., Render / Railway), use the root [`Dockerfile`](Dockerfile) (`SERVE_SPA_STATIC=true`, `PORT=8000`) or [`render.yaml`](render.yaml).
+
 ---
 
 ## 🔐 Google Sign-In Setup (`GOOGLE_CLIENT_ID`)
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services → Credentials → Create Credentials → OAuth client ID** (**Web application**).
-2. Add `http://localhost` (Docker) and `http://localhost:5173` (Vite dev) under **Authorized JavaScript origins**.
+2. Add `http://localhost` (Docker), `http://localhost:5173` (Vite dev), and your HTTPS production origin (e.g., `https://20-193-248-182.sslip.io`) under **Authorized JavaScript origins**.
 3. Add `GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com` to `.env`.
 4. Reload the backend container (no image rebuild required):
    ```powershell
@@ -266,18 +308,21 @@ Urban-Air-Quality-Assistant/
 ## 🧪 Testing & Verification
 
 ```powershell
-# Backend test suite (11 files, 83 tests)
+# Backend test suite
 cd backend
 python -m pytest -q tests/
 
-# Frontend production bundle check
-npm --prefix frontend run build
+# Frontend unit tests & production bundle check
+cd ..\frontend
+node --test src/utils/*.test.js
+npm run build
 ```
 
-Verified on `2026-12-05`:
-- **Backend `pytest`:** `83 passed, 4 warnings in 35.48s` (`clean_py312_venv`, Python `3.12.4`).
-- **Frontend `vite build`:** `2051 modules transformed`, clean bundle.
-- **Docker Compose live stack:** `backend` and `web` healthy on ports `8000` / `80`, `xgboost-cpu==3.4.1` verified loading `[1, 6, 24]` horizons in-container.
+Verified on `2026-12-15`:
+- **Backend `pytest`:** `92 passed, 5 warnings in 45.67s` (0 failed, 0 skipped).
+- **Frontend Node unit tests (`src/utils/*.test.js`):** `18 passed, 0 failed, 0 skipped`.
+- **Frontend `vite build` (in Docker):** `2055 modules transformed`, clean production bundle.
+- **Live Cloud Deployment (`https://20-193-248-182.sslip.io`):** `backend` (`:8000`) and `web` (`127.0.0.1:8080`) containers healthy behind Caddy Let's Encrypt HTTPS, `/api/health` returning `status: ok` (`l1_memory+l2_redis`), and `v2.0.0 XGBoost` inference verified live on `/api/air-quality/vasind` and `/api/ml/metrics`.
 
 ---
 
@@ -291,6 +336,7 @@ Verified on `2026-12-05`:
 
 ## 📚 Additional Documentation
 
+- [`API_AND_DATA_FETCH_ARCHITECTURE.md`](API_AND_DATA_FETCH_ARCHITECTURE.md) — API ingestion pipeline, cadence, fallback behavior, GPS/city resolution, and production config rules.
 - [`PROJECT_PLAN.md`](PROJECT_PLAN.md) — Problem decomposition, dataset strategy, and evaluation plan.
 - [`PROJECT_TECHNICAL_HANDOFF.md`](PROJECT_TECHNICAL_HANDOFF.md) — Full architectural, mathematical, and reviewer audit report.
 - [`DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md`](DOCKER_AND_KALI_IMPLEMENTATION_GUIDE.md) — Detailed Mermaid architecture, auth sequence, ER diagrams, SQLite queries, and Kali WSL2 reference.
