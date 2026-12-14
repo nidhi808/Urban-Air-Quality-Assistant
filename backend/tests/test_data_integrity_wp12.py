@@ -757,3 +757,161 @@ def test_geocode_uses_open_meteo_fallback_and_real_cache():
     assert r2.json()[0]["lon"] == 79.0849
     assert om_calls == 2  # Once for /api/geocode (second query hit real cache!), once for hier_coords fallback
     assert hier_coords == (21.1463, 79.0849)
+
+
+def test_indicative_naqi_fallback_and_cams_baseline_anchor():
+    from app.data_providers import aggregator
+
+    now_ist = datetime.now(IST)
+    spot_station = (
+        StationMetadata(
+            station_id="st_chakala",
+            station_name="Chakala-Andheri East, Mumbai - IITM",
+            provider="CPCB",
+            distance_km=0.98,
+            latitude=19.1107,
+            longitude=72.8608,
+        ),
+        PollutantSet(
+            pm25=73.8,
+            pm10=89.7,
+            o3=46.52,
+            co=0.926,
+            averaging_windows={"pm25": "insufficient_window", "pm10": "insufficient_window", "o3": "8h_avg", "co": "8h_avg"},
+        ),
+        now_ist,
+        FreshnessStatus.DELAYED,
+        90,
+        [],
+    )
+    cams_poll = PollutantSet(pm25=33.1, pm10=50.0, averaging_windows={"pm25": "24h_avg", "pm10": "24h_avg"})
+    wx = WeatherSnapshot(temperature_c=22.3, relative_humidity_pct=60.0, wind_speed_kmh=8.0, timestamp_ist=now_ist.strftime("%Y-%m-%dT%H:00"))
+    # Include 24h CAMS hourly points so predictor runs real inference / fallback with cams_current_pm25
+    from app.schemas import HourlyForecastPoint
+
+    hourly = [
+        HourlyForecastPoint(
+            timestamp_ist=(now_ist - timedelta(hours=23 - i)).strftime("%Y-%m-%dT%H:00"),
+            hour_label=(now_ist - timedelta(hours=23 - i)).strftime("%H:00"),
+            pm25=33.1 if i == 23 else 34.0,
+            temperature_c=22.3,
+            relative_humidity_pct=60.0,
+            wind_speed_kmh=8.0,
+            surface_pressure_hpa=1010.0,
+            precipitation_mm=0.0,
+        )
+        for i in range(48)
+    ]
+
+    async def _ok_om(*_a, **_kw):
+        return cams_poll, wx, hourly, []
+
+    async def _empty(*_a, **_kw):
+        return []
+
+    async def _one_oaq(*_a, **_kw):
+        return [spot_station]
+
+    async def _none_waqi(*_a, **_kw):
+        return None
+
+    async def _cache_miss(*_a, **_kw):
+        return None
+
+    async def _cache_noop(*_a, **_kw):
+        return None
+
+    async def _run():
+        with patch.object(aggregator, "cache_get", side_effect=_cache_miss), patch.object(
+            aggregator, "cache_set", side_effect=_cache_noop
+        ), patch.object(aggregator, "fetch_open_meteo_context", side_effect=_ok_om), patch.object(
+            aggregator, "fetch_cpcb_ogd_stations", side_effect=_empty
+        ), patch.object(
+            aggregator, "fetch_openaq_nearby_stations", side_effect=_one_oaq
+        ), patch.object(
+            aggregator, "fetch_waqi_station", side_effect=_none_waqi
+        ), patch.object(
+            aggregator, "fetch_waqi_regional_bounds", side_effect=_empty
+        ):
+            return await aggregator.get_air_quality_by_coords(19.1136, 72.8697, name="Chakala", force_refresh=True)
+
+    ov = asyncio.run(_run())
+    assert ov.naqi is None
+    assert ov.naqi_basis == "unavailable"
+    assert ov.indicative_naqi is not None and ov.indicative_naqi > 100
+    assert ov.indicative_category == "Moderate"
+    assert ov.indicative_prominent == "PM25"
+    assert ov.ml_forecast.cams_current_pm25 == 33.1
+
+
+def test_routine_planner_prefers_upcoming_hours_over_past_hours():
+    from app.engines.routine_planner import _hourly_pm25_lookup
+    from app.schemas import HourlyForecastPoint
+
+    now_ist = datetime.now(IST)
+    target_hr = (now_ist + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    past_hr = target_hr - timedelta(hours=24)
+    hr_label = target_hr.strftime("%H:00")
+
+    ov = AirQualityOverview(
+        city_id="mumbai",
+        city_name="Mumbai",
+        state="Maharashtra",
+        source_tier=DataSourceTier.CAMS_MODEL,
+        freshness=FreshnessStatus.FORECAST,
+        is_ground_measured=False,
+        station=StationMetadata(station_name="CAMS", provider="Open-Meteo"),
+        naqi=60,
+        naqi_category="Satisfactory",
+        naqi_validity_note="Test",
+        pollutants=PollutantSet(pm25=30.0),
+        weather=WeatherSnapshot(),
+        hourly_forecast=[
+            HourlyForecastPoint(timestamp_ist=past_hr.strftime("%Y-%m-%dT%H:00"), hour_label=hr_label, pm25=95.0),
+            HourlyForecastPoint(timestamp_ist=target_hr.strftime("%Y-%m-%dT%H:00"), hour_label=hr_label, pm25=28.5),
+        ],
+        ml_forecast={"model_name": "anchored_cams_meteorology_baseline"},
+    )
+    lookup = _hourly_pm25_lookup(ov)
+    assert lookup[target_hr.hour] == 28.5
+
+
+def test_rag_retriever_recall_at_3_and_mrr_benchmark():
+    from app.rag.retriever import get_retriever
+
+    retriever = get_retriever()
+    benchmark = [
+        ("CPCB National Air Quality Index breakpoints 24h average", "cpcb_naqi_methodology"),
+        ("N95 FFP2 mask vigorous exercise WHO guidance", "who_personal_actions_euro_2024"),
+        ("indoor cooking biomass LPG kitchen exhaust India", "thakur_patel_indoor_india_2023"),
+        ("Corsi-Rosenthal DIY box fan HEPA purifier CADR", "diy_filtration_hepa_guidance"),
+        ("multimodal commute corridor PM2.5 routing", "multimodal_routing_2022"),
+        ("emission factors kg CO2e per passenger km metro petrol car", "ipcc_cea_arai_emissions"),
+    ]
+    hits_at_3 = 0
+    rr_sum = 0.0
+    for q, expected_id in benchmark:
+        res = retriever.retrieve(q, top_k=3)
+        ids = [d["document_id"] for d in res["docs"]]
+        if expected_id in ids:
+            hits_at_3 += 1
+            rr_sum += 1.0 / (ids.index(expected_id) + 1)
+
+    recall_at_3 = hits_at_3 / len(benchmark)
+    mrr = rr_sum / len(benchmark)
+    assert recall_at_3 >= 0.83
+    assert mrr >= 0.70
+
+
+def test_ml_metrics_endpoint_exposes_classification_evaluation():
+    from fastapi.testclient import TestClient
+
+    client = TestClient(main_mod.app)
+    r = client.get("/api/ml/metrics")
+    assert r.status_code == 200
+    body = r.json()
+    cls_horizons = (body.get("classification_evaluation") or {}).get("horizons") or {}
+    for h in ("1h", "6h", "24h"):
+        assert h in cls_horizons
+        for metric_k in ("accuracy_pct", "macro_precision", "macro_recall", "macro_f1", "weighted_f1", "severe_f1"):
+            assert metric_k in cls_horizons[h]

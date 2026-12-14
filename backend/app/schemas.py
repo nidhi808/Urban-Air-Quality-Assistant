@@ -132,6 +132,10 @@ class MLForecastSummary(BaseModel):
     horizon_1h_category: Optional[str] = None
     horizon_6h_category: Optional[str] = None
     horizon_24h_category: Optional[str] = None
+    cams_current_pm25: Optional[float] = Field(
+        None,
+        description="Current-hour Open-Meteo CAMS gridded baseline PM2.5 used as model anchor",
+    )
     model_name: str = "xgboost_cams_v2"
     confidence_note: str = "Estimated from multi-year CAMS/ERA5 causal features and meteorology; not a ground measurement."
     forecast_timestamp_ist: Optional[str] = None
@@ -164,6 +168,12 @@ class AirQualityOverview(BaseModel):
         description="'official_cpcb', 'cams_model_estimate', 'partial_estimate', or 'unavailable'",
     )
     prominent_pollutant: Optional[str] = None
+    indicative_naqi: Optional[int] = Field(
+        None,
+        description="Non-official indicative sub-index from available spot/partial readings when official CPCB NAQI is unavailable",
+    )
+    indicative_category: Optional[str] = None
+    indicative_prominent: Optional[str] = None
     who_pm25_ratio: Optional[float] = None
     naqi_validity_note: str
     pollutants: PollutantSet

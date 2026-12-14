@@ -230,7 +230,7 @@ async def fetch_openaq_nearby_stations(
             candidates.append((dist, loc, sensor_map))
 
     candidates.sort(key=lambda item: item[0])
-    top_candidates = candidates[:4]
+    top_candidates = candidates[:10]
     latest_responses = await asyncio.gather(
         *(client.get(f"https://api.openaq.org/v3/locations/{loc['id']}/latest", headers=headers) for _, loc, _ in top_candidates),
         return_exceptions=True,

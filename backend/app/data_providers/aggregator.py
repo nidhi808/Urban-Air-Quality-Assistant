@@ -180,6 +180,9 @@ async def _fetch_overview(
     nearby_summaries = nearby_summaries[:25]
 
     ground_choice = all_candidates[0] if all_candidates else None
+    indicative_naqi: Optional[int] = None
+    indicative_cat: Optional[str] = None
+    indicative_prom: Optional[str] = None
 
     if ground_choice is not None:
         station, pollutants, ts, freshness, age_min, st_flags = ground_choice
@@ -198,6 +201,15 @@ async def _fetch_overview(
         validity_note = str(naqi_detail["note"])
         naqi_basis = str(naqi_detail["basis"])
         excluded_map = naqi_detail.get("excluded_pollutants") or {}
+        if naqi_val is None:
+            ind_detail = compute_cpcb_naqi_detailed(
+                pollutants.model_dump(),
+                enforce_min_pollutants=False,
+            )
+            if ind_detail["naqi"] is not None:
+                indicative_naqi = ind_detail["naqi"]
+                indicative_cat = str(ind_detail["category"])
+                indicative_prom = ind_detail["prominent_pollutant"]
         if excluded_map:
             flags.append(
                 "Excluded from official CPCB NAQI (non-compliant averaging window or unit): "
@@ -316,6 +328,9 @@ async def _fetch_overview(
         naqi_category=naqi_cat,
         naqi_basis=naqi_basis,
         prominent_pollutant=prominent,
+        indicative_naqi=indicative_naqi,
+        indicative_category=indicative_cat,
+        indicative_prominent=indicative_prom,
         who_pm25_ratio=who_ratio,
         naqi_validity_note=validity_note,
         pollutants=pollutants,

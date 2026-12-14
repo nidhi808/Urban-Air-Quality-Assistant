@@ -76,6 +76,17 @@ test('describePollutantStatus flags insufficient window, unverified unit, and ra
   assert.equal(describePollutantStatus('pm25', pollutants).isAqiEligible, true);
   assert.equal(describePollutantStatus('co', pollutants).rawTrace, 'Raw feed: 1.05 ppb');
 
+  const coWithSampleAndSpot = {
+    co: 0.926,
+    averaging_windows: { co: '8h_avg' },
+    pollutant_provenance: {
+      co: { raw_value: 1250, raw_unit: 'µg/m³', target_unit: 'mg/m3', sample_hours: 9, window_hours: 8, spot_converted_value: 1.25 },
+    },
+  };
+  const coStatus = describePollutantStatus('co', coWithSampleAndSpot);
+  assert.match(coStatus.windowBadge, /9\/8h/);
+  assert.match(coStatus.rawTrace, /Spot: 1\.25/);
+
   const so2Status = describePollutantStatus('so2', pollutants);
   assert.equal(so2Status.isAqiEligible, false);
   assert.match(so2Status.windowBadge, /excluded from AQI/i);

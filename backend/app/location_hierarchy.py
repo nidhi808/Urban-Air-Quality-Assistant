@@ -108,6 +108,31 @@ INDIA_HIERARCHY: Dict[str, dict] = {
 }
 
 
+def find_nearest_curated_area(lat: float, lon: float, max_km: float = 5.0) -> Optional[Dict[str, str]]:
+    """Return nearest curated Indian hierarchy area within max_km for instant cloud-safe reverse geocode."""
+    from app.data_providers.validator import haversine_km
+
+    best_dist = max_km + 1e-6
+    best_hit: Optional[Dict[str, str]] = None
+    for state_name, districts in INDIA_HIERARCHY.get("India", {}).items():
+        for dist_name, talukas in districts.items():
+            for taluka_name, areas in talukas.items():
+                for entry in areas:
+                    d_km = haversine_km(lat, lon, float(entry["lat"]), float(entry["lon"]))
+                    if d_km is not None and d_km < best_dist:
+                        best_dist = d_km
+                        best_hit = {
+                            "country": "India",
+                            "state": state_name,
+                            "district": dist_name,
+                            "taluka": taluka_name,
+                            "area": entry["area"],
+                            "pincode": entry["pincode"],
+                            "label": f"{entry['area']}, {dist_name}",
+                        }
+    return best_hit
+
+
 async def _open_meteo_geocode(query: str, count: int = 5, state_hint: str = "") -> List[Dict[str, object]]:
     """Query Open-Meteo's fast, cloud-friendly Geocoding API for Indian places."""
     q_clean = (query or "").strip()

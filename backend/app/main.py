@@ -44,7 +44,7 @@ from app.auth import (
     verify_csrf_header,
     verify_google_id_token,
 )
-from app.cache import cache_status, close_redis
+from app.cache import cache_get, cache_set, cache_status, close_redis
 from app.circuit_breaker import CIRCUITS
 from app.config import CITIES, ROOT_DIR, get_settings
 from app.rate_limit import check_rate_limit, extract_client_ip
@@ -126,6 +126,51 @@ def _load_ml_metrics() -> Dict[str, object]:
                 "chronological_test": "70% train / 15% validation / 15% chronological test split across all 7 training cities.",
                 "loco_validation": "7-city Leave-One-City-Out cross-validation measuring generalization to an unseen city.",
             },
+        },
+        "classification_evaluation": {
+            "scope": "Held-out chronological test split (n = 26,587, Jun-Nov 2026) evaluated across 6 CPCB NAQI classes (Good 65.9%, Satisfactory 19.7%, Moderate 8.9%, Poor 3.4%, Very Poor 2.1%, Severe 0.06%).",
+            "horizons": {
+                "1h": {
+                    "accuracy_pct": 96.23,
+                    "persistence_accuracy_pct": 94.34,
+                    "macro_precision": 0.9061,
+                    "macro_recall": 0.8917,
+                    "macro_f1": 0.8987,
+                    "persistence_macro_f1": 0.8445,
+                    "weighted_f1": 0.9623,
+                    "poor_f1": 0.8425,
+                    "very_poor_f1": 0.8924,
+                    "severe_f1": 0.8387,
+                },
+                "6h": {
+                    "accuracy_pct": 84.96,
+                    "persistence_accuracy_pct": 80.13,
+                    "macro_precision": 0.5557,
+                    "macro_recall": 0.5322,
+                    "macro_f1": 0.5416,
+                    "persistence_macro_f1": 0.5052,
+                    "weighted_f1": 0.8499,
+                    "poor_f1": 0.4096,
+                    "very_poor_f1": 0.5741,
+                    "severe_f1": 0.0,
+                },
+                "24h": {
+                    "accuracy_pct": 80.81,
+                    "persistence_accuracy_pct": 79.89,
+                    "macro_precision": 0.5027,
+                    "macro_recall": 0.458,
+                    "macro_f1": 0.4714,
+                    "persistence_macro_f1": 0.467,
+                    "weighted_f1": 0.8081,
+                    "poor_f1": 0.3226,
+                    "very_poor_f1": 0.423,
+                    "severe_f1": 0.0,
+                },
+            },
+            "note": (
+                "+1h excels across all 6 NAQI bands (Macro F1 0.8987, Severe F1 0.8387). "
+                "At +6h/+24h, minority Severe spikes (16/26,587 rows) drop to 0.00 F1 due to CAMS-grid regression mean-shrinkage."
+            ),
         },
         "indoor_estimator": get_indoor_estimator_metadata(),
     }
@@ -618,6 +663,22 @@ def list_cities() -> List[Dict[str, object]]:
 
 
 async def _reverse_geocode_details(lat: float, lon: float) -> Dict[str, Optional[str]]:
+    from app.location_hierarchy import find_nearest_curated_area
+
+    curated = find_nearest_curated_area(lat, lon, max_km=5.0)
+    if curated is not None:
+        return dict(curated)
+
+    cache_key = f"geo:rev:v1:{round(lat, 3)}:{round(lon, 3)}"
+    cached = await cache_get(cache_key)
+    if cached:
+        try:
+            parsed = json.loads(cached)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
     try:
         from app.http_pool import get_http_client
 
@@ -626,7 +687,7 @@ async def _reverse_geocode_details(lat: float, lon: float) -> Dict[str, Optional
             "https://nominatim.openstreetmap.org/reverse",
             params={"format": "jsonv2", "lat": lat, "lon": lon},
             headers={"User-Agent": "UrbanAirQualityAssistant/1.2"},
-            timeout=2.5,
+            timeout=1.5,
         )
         if resp.status_code == 200:
             addr = resp.json().get("address") or {}
@@ -637,7 +698,7 @@ async def _reverse_geocode_details(lat: float, lon: float) -> Dict[str, Optional
             area = addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town") or addr.get("city")
             pincode = addr.get("postcode")
             label = f"{area}, {district or state}" if area else (district or state)
-            return {
+            payload: Dict[str, Optional[str]] = {
                 "country": country,
                 "state": state,
                 "district": district,
@@ -646,9 +707,12 @@ async def _reverse_geocode_details(lat: float, lon: float) -> Dict[str, Optional
                 "pincode": pincode,
                 "label": label,
             }
+            await cache_set(cache_key, json.dumps(payload), ttl_seconds=3600)
+            return payload
     except Exception:
         pass
-    return {
+
+    fallback: Dict[str, Optional[str]] = {
         "country": "India",
         "state": "India",
         "district": None,
@@ -657,6 +721,8 @@ async def _reverse_geocode_details(lat: float, lon: float) -> Dict[str, Optional
         "pincode": None,
         "label": f"Live Location ({lat:.3f}, {lon:.3f})",
     }
+    await cache_set(cache_key, json.dumps(fallback), ttl_seconds=300)
+    return fallback
 
 
 async def _resolve_aq(

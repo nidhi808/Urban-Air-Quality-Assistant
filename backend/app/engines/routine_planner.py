@@ -71,15 +71,28 @@ def default_mumbai_family() -> HouseholdProfile:
 
 
 def _hourly_pm25_lookup(aq: AirQualityOverview) -> Dict[int, float]:
-    by_hour: Dict[int, float] = {}
+    """Build clock-hour PM2.5 lookup prioritizing upcoming forecast hours over past-24h points."""
+    from datetime import datetime, timedelta
+    from app.data_providers.validator import IST, parse_timestamp_ist
+
+    now_cutoff = datetime.now(IST) - timedelta(minutes=30)
+    upcoming_by_hour: Dict[int, float] = {}
+    fallback_by_hour: Dict[int, float] = {}
+
     for pt in aq.hourly_forecast:
-        if pt.pm25 is not None and math.isfinite(pt.pm25) and pt.pm25 >= 0.0 and len(pt.hour_label) >= 2:
-            try:
-                hr = int(pt.hour_label[:2])
-                by_hour[hr] = float(pt.pm25)
-            except ValueError:
-                pass
-    return by_hour
+        if pt.pm25 is None or not math.isfinite(pt.pm25) or pt.pm25 < 0.0 or len(pt.hour_label) < 2:
+            continue
+        try:
+            hr = int(pt.hour_label[:2])
+        except ValueError:
+            continue
+        val = float(pt.pm25)
+        fallback_by_hour[hr] = val
+        ts = parse_timestamp_ist(pt.timestamp_ist)
+        if ts is not None and ts >= now_cutoff and hr not in upcoming_by_hour:
+            upcoming_by_hour[hr] = val
+
+    return {**fallback_by_hour, **upcoming_by_hour}
 
 
 def _resolve_outdoor_reference(

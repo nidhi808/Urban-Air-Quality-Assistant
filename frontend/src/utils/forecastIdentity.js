@@ -47,6 +47,24 @@ export function classifyForecastModel(ml, aq = null) {
     ? fallbackMeta.unavailable_horizons
     : [];
 
+  const camsBaselinePm25 =
+    ml?.cams_current_pm25 != null && Number.isFinite(Number(ml.cams_current_pm25))
+      ? Number(ml.cams_current_pm25)
+      : null;
+  const stationPm25 =
+    aq?.pollutants?.pm25 != null && Number.isFinite(Number(aq.pollutants.pm25))
+      ? Number(aq.pollutants.pm25)
+      : null;
+  let stationGapNote = null;
+  if (isGroundMeasured && camsBaselinePm25 != null && stationPm25 != null) {
+    const diff = stationPm25 - camsBaselinePm25;
+    if (Math.abs(diff) >= 15) {
+      stationGapNote = `Local station (${stationPm25} µg/m³) is ${Math.abs(diff).toFixed(1)} µg/m³ ${
+        diff > 0 ? 'above' : 'below'
+      } the 40 km CAMS grid baseline (${camsBaselinePm25} µg/m³); forecast horizons track the CAMS trajectory.`;
+    }
+  }
+
   return {
     kind,
     heading,
@@ -55,6 +73,8 @@ export function classifyForecastModel(ml, aq = null) {
     regimeNote,
     unavailableHorizons,
     isGroundMeasured,
+    camsBaselinePm25,
+    stationGapNote,
   };
 }
 

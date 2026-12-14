@@ -6,16 +6,19 @@ import { classifyForecastModel, formatHorizonDisplay } from './forecastIdentity.
 test('Dashboard classification identifies active XGBoost ML forecast', () => {
   const ml = {
     model_name: 'v2.0.0 XGBoost (delta, +1h MAE 1.58 ug/m3)',
+    cams_current_pm25: 33.1,
     horizon_1h_pm25: 55.2,
     horizon_6h_pm25: 60.1,
     horizon_24h_pm25: 49.0,
   };
-  const aq = { is_ground_measured: true, source_tier: 'ground_station' };
+  const aq = { is_ground_measured: true, source_tier: 'ground_station', pollutants: { pm25: 73.8 } };
   const meta = classifyForecastModel(ml, aq);
 
   assert.equal(meta.kind, 'xgboost');
   assert.equal(meta.heading, 'XGBoost ML Forecast (+1h / +6h / +24h)');
   assert.equal(meta.badge, 'Active: XGBoost ML');
+  assert.equal(meta.camsBaselinePm25, 33.1);
+  assert.match(meta.stationGapNote, /above the 40 km CAMS grid baseline/i);
   assert.match(meta.regimeNote, /physical ground measurement/i);
   assert.match(meta.regimeNote, /XGBoost/i);
 });

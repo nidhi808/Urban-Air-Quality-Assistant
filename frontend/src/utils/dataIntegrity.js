@@ -84,12 +84,18 @@ export function describePollutantStatus(key, pollutants) {
   let windowBadge = WINDOW_LABELS[win] || (win ? String(win) : 'Station reading');
   if (win === 'insufficient_window' && prov?.sample_hours != null && prov?.required_hours != null) {
     windowBadge = `Spot only (${prov.sample_hours}/${prov.window_hours}h < ${prov.required_hours}h req; excluded from AQI)`;
+  } else if ((win === '24h_avg' || win === '8h_avg') && prov?.sample_hours != null && prov?.window_hours != null) {
+    windowBadge = `${win === '24h_avg' ? '24h' : '8h'} Rolling Avg (${prov.sample_hours}/${prov.window_hours}h · CPCB compliant)`;
   }
 
-  let rawTrace = null;
+  const traceParts = [];
   if (prov && prov.raw_value != null && prov.raw_unit && prov.target_unit && prov.raw_unit !== prov.target_unit) {
-    rawTrace = `Raw feed: ${prov.raw_value} ${prov.raw_unit}`;
+    traceParts.push(`Raw feed: ${prov.raw_value} ${prov.raw_unit}`);
   }
+  if (prov && prov.spot_converted_value != null && Number(prov.spot_converted_value) !== Number(val)) {
+    traceParts.push(`Spot: ${formatPollutantValue(key, prov.spot_converted_value)}`);
+  }
+  const rawTrace = traceParts.length > 0 ? traceParts.join(' · ') : null;
 
   return {
     windowBadge,

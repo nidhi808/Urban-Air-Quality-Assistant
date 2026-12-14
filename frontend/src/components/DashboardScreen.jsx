@@ -111,6 +111,8 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
   const [monthlyData, setMonthlyData] = useState(null);
   const [monthlyLoading, setMonthlyLoading] = useState(false);
   const [monthlyError, setMonthlyError] = useState('');
+  const [forecastChartKey, setForecastChartKey] = useState('pm25'); // pm25 | pm10 | no2 | naqi_estimate
+  const [showFlags, setShowFlags] = useState(false);
   const fullMapRef = useRef(null);
 
   const trendLoc = resolveTrendLocation(aq, liveCoords, CITY_CENTERS);
@@ -185,9 +187,12 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
   const w = aq.weather || {};
   const ml = aq.ml_forecast || {};
   const forecastMeta = classifyForecastModel(ml, aq);
-  const theme = getHeroTheme(aq.naqi_category);
+  const effectiveThemeCategory =
+    aq.naqi != null ? aq.naqi_category : aq.indicative_category || aq.naqi_category;
+  const theme = getHeroTheme(effectiveThemeCategory);
 
-  const scalePct = aq.naqi != null ? Math.min(98, Math.max(2, (aq.naqi / 500) * 100)) : 0;
+  const activeScaleAqi = aq.naqi ?? aq.indicative_naqi;
+  const scalePct = activeScaleAqi != null ? Math.min(98, Math.max(2, (activeScaleAqi / 500) * 100)) : 0;
 
   const mapCenter =
     trendLoc.lat != null && trendLoc.lon != null
@@ -243,6 +248,9 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
     { key: 'so2', label: 'Sulfur Dioxide (SO2)', value: p.so2, unit: 'µg/m³', limit: 'CPCB 24h: 80' },
     { key: 'no2', label: 'Nitrogen Dioxide (NO2)', value: p.no2, unit: 'µg/m³', limit: 'CPCB 24h: 80' },
     { key: 'o3', label: 'Ozone (O3)', value: p.o3, unit: 'µg/m³', limit: 'CPCB 8h: 100' },
+    ...(p.nh3 != null || p.averaging_windows?.nh3 === 'unverified_unit'
+      ? [{ key: 'nh3', label: 'Ammonia (NH3)', value: p.nh3, unit: 'µg/m³', limit: 'CPCB 24h: 400' }]
+      : []),
   ];
 
   const weatherCondition =
@@ -317,7 +325,11 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
             <div>
               <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-300">
                 <span className="h-2 w-2 rounded-full bg-rose-400 animate-ping" />
-                <span>Station {aq.station?.distance_km != null ? `${aq.station.distance_km} km away` : ''} · Measured {aq.last_measured_ist || 'N/A'}</span>
+                <span>
+                  Station {aq.station?.distance_km != null ? `${aq.station.distance_km} km away` : ''} · Measured{' '}
+                  {aq.last_measured_ist || 'N/A'}
+                  {aq.age_minutes != null ? ` (${aq.age_minutes}m ago)` : ''}
+                </span>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-5">
                 <div>
@@ -326,17 +338,30 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                       ? 'Estimated AQI (CAMS Model)'
                       : aq.naqi_basis === 'partial_estimate'
                       ? 'Partial AQI Estimate'
-                      : 'CPCB NAQI'}
+                      : 'Official CPCB NAQI'}
                   </div>
                   <div className={`text-6xl font-extrabold tracking-tight ${theme.glow}`}>
                     {aq.naqi ?? 'N/A'}
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <div className="text-xs text-slate-300">Air Quality is</div>
-                  <span className={`inline-block px-4 py-1.5 rounded-xl border text-base font-bold ${theme.pill}`}>
-                    {aq.naqi_category}
-                  </span>
+                  <div className="text-xs text-slate-300">
+                    {aq.naqi == null && aq.indicative_naqi != null ? 'Indicative Spot AQI' : 'Air Quality is'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`inline-block px-4 py-1.5 rounded-xl border text-base font-bold ${theme.pill}`}>
+                      {aq.naqi != null
+                        ? aq.naqi_category
+                        : aq.indicative_naqi != null
+                        ? `${aq.indicative_naqi} — ${aq.indicative_category} (Spot)`
+                        : aq.naqi_category}
+                    </span>
+                    {aq.naqi == null && aq.indicative_naqi != null && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-200">
+                        Non-official · Insufficient 24h samples
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs text-slate-300">
                     {p.averaging_windows?.pm25 === '24h_avg' || !p.averaging_windows?.pm25 ? '24h Avg ' : 'Spot '}
                     PM2.5: <strong>{formatPollutantValue('pm25', p.pm25)} µg/m³</strong> ·{' '}
@@ -376,13 +401,24 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                   <div className="font-semibold text-amber-300 capitalize">{w.inversion_risk}</div>
                 </div>
               </div>
+              <div className="grid grid-cols-3 gap-2 text-[10px] border-t border-white/10 pt-2 text-slate-400">
+                <div>
+                  Pres: <strong className="text-slate-200">{w.surface_pressure_hpa != null ? `${Math.round(w.surface_pressure_hpa)} hPa` : '--'}</strong>
+                </div>
+                <div>
+                  Rain: <strong className="text-slate-200">{w.precipitation_mm != null ? `${w.precipitation_mm} mm` : '--'}</strong>
+                </div>
+                <div>
+                  Cloud: <strong className="text-slate-200">{w.cloud_cover_pct != null ? `${Math.round(w.cloud_cover_pct)}%` : '--'}</strong>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Visual 0–500 CPCB NAQI Scale Bar */}
           <div className="space-y-2">
             <div className="relative h-2.5 rounded-full overflow-hidden bg-gradient-to-r from-emerald-500 via-amber-400 via-orange-500 to-purple-700 shadow-inner">
-              {aq.naqi != null && (
+              {activeScaleAqi != null && (
                 <div
                   className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-4 w-4 rounded-full bg-white border-2 border-slate-950 shadow-lg transition-all duration-700"
                   style={{ left: `${scalePct}%` }}
@@ -430,11 +466,16 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
         </div>
       </div>
 
-      {/* 6 Major Air Pollutants (Color-coded left border) */}
+      {/* 6+ Major Air Pollutants (Color-coded left border) */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-white">Major Air Pollutants ({aq.station?.station_name})</h3>
-          <span className="text-xs text-slate-400">Prominent: {aq.prominent_pollutant || 'N/A'}</span>
+          <div className="flex items-center gap-3 text-xs text-slate-400">
+            {p.nh3 == null && p.averaging_windows?.nh3 !== 'unverified_unit' && (
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 border border-slate-800">NH3: N/A</span>
+            )}
+            <span>Prominent: {aq.prominent_pollutant || aq.indicative_prominent || 'N/A'}</span>
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {pollutantCards.map((item) => {
@@ -465,6 +506,27 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
             );
           })}
         </div>
+        {aq.validation_flags?.length > 0 && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowFlags((prev) => !prev)}
+              className="w-full flex items-center justify-between text-left text-slate-300 hover:text-white cursor-pointer"
+            >
+              <span className="font-medium">
+                Data Provenance &amp; Validation Diagnostics ({aq.validation_flags.length})
+              </span>
+              <span className="text-[11px] text-sky-300">{showFlags ? 'Hide details' : 'Show details'}</span>
+            </button>
+            {showFlags && (
+              <ul className="mt-2 space-y-1 text-[11px] text-slate-400 list-disc list-inside border-t border-slate-800 pt-2">
+                {aq.validation_flags.map((flag, idx) => (
+                  <li key={idx}>{flag}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Interactive Historical Graph (24h / 7d / 30d + Line/Bar + Min/Max + Compare) */}
@@ -645,12 +707,24 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
         <div className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-3 shadow-xl">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-white">48-Hour PM2.5 Forecast Curve (Past 24h + Next 24h)</h3>
+              <h3 className="text-sm font-semibold text-white">48-Hour Air Quality Trajectory (Past 24h + Next 24h)</h3>
               <p className="text-xs text-slate-400">Afternoon dips mark the safest windows for errands and brief home ventilation.</p>
             </div>
-            <span className="text-[11px] px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
-              Open-Meteo CAMS
-            </span>
+            <div className="flex items-center gap-2">
+              <select
+                value={forecastChartKey}
+                onChange={(e) => setForecastChartKey(e.target.value)}
+                className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-white"
+              >
+                <option value="pm25">PM2.5 (µg/m³)</option>
+                <option value="pm10">PM10 (µg/m³)</option>
+                <option value="no2">NO2 (µg/m³)</option>
+                <option value="naqi_estimate">NAQI Estimate</option>
+              </select>
+              <span className="text-[11px] px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
+                Open-Meteo CAMS
+              </span>
+            </div>
           </div>
           <div className="h-52 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -663,9 +737,28 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="hour_label" stroke="#94a3b8" fontSize={11} interval={5} />
-                <YAxis stroke="#94a3b8" fontSize={11} unit=" µg" />
+                <YAxis
+                  stroke="#94a3b8"
+                  fontSize={11}
+                  unit={forecastChartKey === 'naqi_estimate' ? '' : ' µg'}
+                />
                 <Tooltip contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '12px' }} />
-                <Area type="monotone" dataKey="pm25" name="PM2.5 (µg/m³)" stroke="#38bdf8" fill="url(#pm25Grad)" strokeWidth={2} />
+                <Area
+                  type="monotone"
+                  dataKey={forecastChartKey}
+                  name={
+                    forecastChartKey === 'naqi_estimate'
+                      ? 'NAQI Estimate'
+                      : forecastChartKey === 'pm10'
+                      ? 'PM10 (µg/m³)'
+                      : forecastChartKey === 'no2'
+                      ? 'NO2 (µg/m³)'
+                      : 'PM2.5 (µg/m³)'
+                  }
+                  stroke="#38bdf8"
+                  fill="url(#pm25Grad)"
+                  strokeWidth={2}
+                />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -711,6 +804,21 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
           </div>
 
           <div className="space-y-1.5 text-[11px] text-slate-400">
+            {forecastMeta.camsBaselinePm25 != null && (
+              <p className="text-sky-300 font-medium">
+                CAMS grid baseline now: {forecastMeta.camsBaselinePm25} µg/m³
+                {ml.horizon_1h_pm25 != null
+                  ? ` → +1h: ${ml.horizon_1h_pm25} (${ml.horizon_1h_pm25 - forecastMeta.camsBaselinePm25 >= 0 ? '+' : ''}${(
+                      ml.horizon_1h_pm25 - forecastMeta.camsBaselinePm25
+                    ).toFixed(1)})`
+                  : ''}
+              </p>
+            )}
+            {forecastMeta.stationGapNote && (
+              <p className="text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                {forecastMeta.stationGapNote}
+              </p>
+            )}
             <p>{ml.confidence_note || 'No forecast confidence note provided.'}</p>
             <p className="text-slate-500">{forecastMeta.regimeNote}</p>
             {ml.forecast_timestamp_ist && (
@@ -926,6 +1034,7 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                   {['1h', '6h', '24h'].map((h) => {
                     const m = mlMetrics.outdoor_forecaster.horizons?.[h];
                     const loco = mlMetrics.outdoor_forecaster.loco_validation?.[h];
+                    const cls = mlMetrics.classification_evaluation?.horizons?.[h];
                     if (!m) return null;
                     return (
                       <div key={h} className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 space-y-0.5">
@@ -936,6 +1045,14 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                         <div className="text-white font-bold pt-0.5">Test MAE {m.test_mae} µg</div>
                         <div className="text-slate-400 text-[10px]">RMSE {m.test_rmse} · R² {m.test_r2}</div>
                         <div className="text-slate-500 text-[10px]">Persist MAE: {m.persistence_mae}</div>
+                        {cls && (
+                          <div className="text-[10px] text-sky-200 pt-0.5 border-t border-slate-800">
+                            Acc {cls.accuracy_pct}% · Macro F1 {cls.macro_f1} · W-F1 {cls.weighted_f1}
+                            <div className="text-[9px] text-slate-400">
+                              P {cls.macro_precision} · R {cls.macro_recall} · Severe F1 {cls.severe_f1}
+                            </div>
+                          </div>
+                        )}
                         {loco && (
                           <div className={`${loco.beats_persistence ? 'text-emerald-300' : 'text-amber-300'} text-[10px] pt-0.5 border-t border-slate-800`}>
                             LOCO {loco.mean_mae} vs P {loco.mean_persistence_mae} · R² {loco.mean_r2}
@@ -945,6 +1062,12 @@ export default function DashboardScreen({ aq, cityId, mlMetrics, liveCoords, onS
                     );
                   })}
                 </div>
+                {mlMetrics.classification_evaluation?.note && (
+                  <p className="text-[10px] text-slate-400">
+                    <span className="text-slate-300 font-semibold">Classification Balance:</span>{' '}
+                    {mlMetrics.classification_evaluation.note}
+                  </p>
+                )}
 
                 {mlMetrics.outdoor_forecaster.previous_version_benchmark?.horizons && (
                   <div className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-[11px] text-slate-400">

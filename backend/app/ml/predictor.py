@@ -106,6 +106,7 @@ def _fallback_forecast(
     weather: WeatherSnapshot,
     future_points_with_ts: List[Tuple[datetime, HourlyForecastPoint]],
     reason: str,
+    cams_current_pm25: Optional[float] = None,
 ) -> MLForecastSummary:
     valid_current = _valid_pm25(current_pm25)
     same_cams_regime = current_source_tier == "cams_model"
@@ -195,6 +196,7 @@ def _fallback_forecast(
         horizon_1h_category=_pm25_band(preds[1]),
         horizon_6h_category=_pm25_band(preds[6]),
         horizon_24h_category=_pm25_band(preds[24]),
+        cams_current_pm25=round(cams_current_pm25, 1) if cams_current_pm25 is not None else None,
         model_name="anchored_cams_meteorology_baseline",
         forecast_timestamp_ist=anchor_hour.isoformat(timespec="minutes"),
         data_provenance=data_provenance,
@@ -245,6 +247,7 @@ def predict_pm25_horizons(
         else:
             future_points_with_ts.append((dt_ist, p))
 
+    latest_past_cams = _valid_pm25(past_points[-1].pm25) if past_points else None
     model_path = ARTIFACTS_DIR / "pm25_forecaster.joblib"
     path_key = str(model_path)
     if not model_path.exists():
@@ -263,6 +266,7 @@ def predict_pm25_horizons(
             weather=weather,
             future_points_with_ts=future_points_with_ts,
             reason="artifact_missing",
+            cams_current_pm25=latest_past_cams,
         )
 
     _MISSING_ARTIFACT_LOGGED_PATHS.discard(path_key)
@@ -282,6 +286,7 @@ def predict_pm25_horizons(
             weather=weather,
             future_points_with_ts=future_points_with_ts,
             reason="insufficient_history",
+            cams_current_pm25=latest_past_cams,
         )
 
     bundle = _load_outdoor_bundle(model_path, city_id=city_id)
@@ -294,6 +299,7 @@ def predict_pm25_horizons(
             weather=weather,
             future_points_with_ts=future_points_with_ts,
             reason="artifact_load_failed",
+            cams_current_pm25=latest_past_cams,
         )
 
     try:
@@ -357,6 +363,7 @@ def predict_pm25_horizons(
             horizon_1h_category=_pm25_band(preds[1]),
             horizon_6h_category=_pm25_band(preds[6]),
             horizon_24h_category=_pm25_band(preds[24]),
+            cams_current_pm25=round(base_cams_pm, 1),
             model_name=f"v{version} {algo_1h} ({mode_1h}, +1h MAE {mae_1h} ug/m3)",
             forecast_timestamp_ist=str(latest_row["timestamp"].iloc[0]),
             data_provenance=provenance,
@@ -386,4 +393,5 @@ def predict_pm25_horizons(
             weather=weather,
             future_points_with_ts=future_points_with_ts,
             reason="inference_failed",
+            cams_current_pm25=latest_past_cams,
         )
