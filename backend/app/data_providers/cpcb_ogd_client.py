@@ -35,7 +35,7 @@ async def fetch_cpcb_ogd_stations(
     latitude: float,
     longitude: float,
     api_key: str,
-    max_radius_km: float = 35.0,
+    max_radius_km: float = 50.0,
 ) -> List[StationCandidate]:
     """Query OGD India CPCB real-time dataset and return all nearby fresh stations."""
     if not api_key:
@@ -100,8 +100,8 @@ async def fetch_cpcb_ogd_stations(
             s_lon = float(info["lon"]) if info["lon"] else None
         except (TypeError, ValueError):
             s_lat, s_lon = None, None
-        dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat and s_lon) else 999.0
-        if dist > max_radius_km and is_generic:
+        dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat is not None and s_lon is not None) else 999.0
+        if dist > max_radius_km:
             continue
         ts = parse_timestamp_ist(info["last_update"])
         freshness, age_min = classify_freshness(ts)

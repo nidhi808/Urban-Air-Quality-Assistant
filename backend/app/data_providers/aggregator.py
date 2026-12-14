@@ -25,6 +25,9 @@ from app.schemas import (
     WeatherSnapshot,
 )
 
+MAX_GROUND_STATION_KM = 50.0
+MAX_MAP_STATION_KM = 150.0
+
 
 def _build_alerts(
     naqi: Optional[int],
@@ -105,14 +108,28 @@ async def _fetch_overview(
     else:
         flags.append("Open-Meteo forecast/weather service unavailable.")
 
-    # Pool ALL valid ground stations across CPCB, OpenAQ, and WAQI
-    all_candidates = []
+    # Pool ALL valid ground stations across CPCB, OpenAQ, and WAQI within local radius
+    raw_candidates = []
     if isinstance(cpcb_res, list):
-        all_candidates.extend(cpcb_res)
+        raw_candidates.extend(cpcb_res)
     if isinstance(oaq_res, list):
-        all_candidates.extend(oaq_res)
+        raw_candidates.extend(oaq_res)
     if not isinstance(waqi_res, Exception) and waqi_res is not None:
-        all_candidates.append(waqi_res)
+        raw_candidates.append(waqi_res)
+
+    all_candidates = []
+    rejected_far = []
+    for item in raw_candidates:
+        d_km = item[0].distance_km
+        if d_km is not None and d_km <= MAX_GROUND_STATION_KM:
+            all_candidates.append(item)
+        else:
+            rejected_far.append(item[0].station_name)
+    if rejected_far and not all_candidates:
+        flags.append(
+            f"Excluded out-of-area station(s) > {int(MAX_GROUND_STATION_KM)} km away ({', '.join(rejected_far[:2])}); "
+            "using local atmospheric model grid."
+        )
 
     all_candidates.sort(
         key=lambda item: (
@@ -126,6 +143,8 @@ async def _fetch_overview(
     for st, pol, _ts, fr, _age, _fl in all_candidates:
         norm_name = st.station_name.strip().lower()
         if norm_name in seen_names or st.latitude is None or st.longitude is None:
+            continue
+        if st.distance_km is not None and st.distance_km > MAX_MAP_STATION_KM:
             continue
         seen_names.add(norm_name)
         s_naqi, s_cat, _, _, _ = compute_cpcb_naqi(

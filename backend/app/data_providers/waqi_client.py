@@ -60,6 +60,7 @@ async def fetch_waqi_station(
     latitude: float,
     longitude: float,
     api_key: str,
+    max_radius_km: float = 50.0,
 ) -> Optional[Tuple[StationMetadata, PollutantSet, Optional[datetime], FreshnessStatus, Optional[int], list[str]]]:
     if not api_key:
         return None
@@ -106,7 +107,9 @@ async def fetch_waqi_station(
     geo = city_info.get("geo") or []
     s_lat = float(geo[0]) if len(geo) >= 2 else None
     s_lon = float(geo[1]) if len(geo) >= 2 else None
-    dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat and s_lon) else None
+    dist = haversine_km(latitude, longitude, s_lat, s_lon) if (s_lat is not None and s_lon is not None) else None
+    if dist is None or dist > max_radius_km:
+        return None
 
     cleaned, flags = validate_pollutants(raw)
     cleaned = cleaned.model_copy(

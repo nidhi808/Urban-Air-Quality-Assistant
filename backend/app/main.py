@@ -44,7 +44,7 @@ from app.auth import (
     verify_csrf_header,
     verify_google_id_token,
 )
-from app.cache import cache_status, close_redis
+from app.cache import cache_get, cache_set, cache_status, close_redis
 from app.circuit_breaker import CIRCUITS
 from app.config import CITIES, ROOT_DIR, get_settings
 from app.rate_limit import check_rate_limit, extract_client_ip
@@ -733,7 +733,12 @@ async def resolve_hierarchical_location(
 
 @app.get("/api/geocode")
 async def geocode_area(q: str = Query(..., min_length=2)) -> List[Dict[str, object]]:
-    """Search any Indian locality/area using OpenStreetMap Nominatim."""
+    """Search any Indian locality/area using OpenStreetMap Nominatim with L1/L2 caching."""
+    q_norm = " ".join(q.strip().lower().split())
+    cache_key = f"geo:nominatim:v1:{q_norm}"
+    cached = await cache_get(cache_key)
+    if isinstance(cached, list) and cached:
+        return cached
     try:
         from app.http_pool import get_http_client
 
@@ -746,7 +751,7 @@ async def geocode_area(q: str = Query(..., min_length=2)) -> List[Dict[str, obje
         )
         if resp.status_code != 200:
             return []
-        return [
+        results = [
             {
                 "display_name": item.get("display_name", q),
                 "name": item.get("name") or q,
@@ -755,6 +760,9 @@ async def geocode_area(q: str = Query(..., min_length=2)) -> List[Dict[str, obje
             }
             for item in resp.json()
         ]
+        if results:
+            await cache_set(cache_key, results, ttl=3600)
+        return results
     except Exception:
         return []
 

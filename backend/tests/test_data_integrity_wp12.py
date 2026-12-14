@@ -597,3 +597,161 @@ def test_single_container_spa_serving_and_cloud_manifests(tmp_path):
     # Traversal attempt outside dist falls back cleanly or never reads outside_secret
     trav = c.get("/../secret.txt")
     assert "top-secret" not in trav.text
+
+
+def test_distant_waqi_and_cpcb_stations_rejected_over_50km_and_cams_fallback_used():
+    from app.data_providers import aggregator
+    from app.data_providers.cpcb_ogd_client import fetch_cpcb_ogd_stations
+    from app.data_providers.waqi_client import fetch_waqi_station
+
+    now_iso = datetime.now(IST).isoformat()
+    now_cpcb = datetime.now(IST).strftime("%d-%m-%Y %H:%M:%S")
+
+    # 1. WAQI geo feed returns Delhi (28.57, 76.93) when queried for Bengaluru (12.9716, 77.5946)
+    waqi_delhi_payload = {
+        "status": "ok",
+        "data": {
+            "idx": 1001,
+            "aqi": 200,
+            "time": {"iso": now_iso},
+            "city": {"name": "Najafgarh, Delhi, India", "geo": [28.5727, 76.9334]},
+            "iaqi": {"pm25": {"v": 175}},
+        },
+    }
+    cpcb_delhi_payload = {
+        "records": [
+            {
+                "station": "Najafgarh, Delhi - DPCC",
+                "latitude": "28.5727",
+                "longitude": "76.9334",
+                "last_update": now_cpcb,
+                "pollutant_id": "PM2.5",
+                "pollutant_avg": "110",
+            }
+        ]
+    }
+
+    class _FakeResp:
+        def __init__(self, body):
+            self._body = body
+            self.status_code = 200
+
+        def json(self):
+            return self._body
+
+    class _FakeClient:
+        async def get(self, url, **_kwargs):
+            if "waqi" in url:
+                return _FakeResp(waqi_delhi_payload)
+            return _FakeResp(cpcb_delhi_payload)
+
+    async def _check_clients():
+        with patch("app.data_providers.waqi_client.get_http_client", return_value=_FakeClient()), patch(
+            "app.data_providers.cpcb_ogd_client.get_http_client", return_value=_FakeClient()
+        ):
+            w_res = await fetch_waqi_station(12.9716, 77.5946, "dummy")
+            c_res = await fetch_cpcb_ogd_stations("Vasind", 19.4063, 73.2610, "dummy")
+            return w_res, c_res
+
+    w_res, c_res = asyncio.run(_check_clients())
+    assert w_res is None
+    assert c_res == []
+
+    # 2. Aggregator must reject > 50 km stations and fall back to local CAMS grid
+    far_station = (
+        StationMetadata(
+            station_id="far1",
+            station_name="Far Delhi Station",
+            provider="WAQI / AQICN",
+            distance_km=1727.0,
+            latitude=28.5727,
+            longitude=76.9334,
+        ),
+        PollutantSet(pm25=120.0),
+        datetime.now(IST),
+        FreshnessStatus.LIVE,
+        5,
+        [],
+    )
+    cams_poll = PollutantSet(
+        pm25=18.5,
+        pm10=32.0,
+        averaging_windows={"pm25": "hourly_model", "pm10": "hourly_model"},
+    )
+    wx = WeatherSnapshot(temperature_c=22.0, relative_humidity_pct=70.0, wind_speed_kmh=8.0, timestamp_ist="2026-12-15 00:00 IST")
+
+    async def _fake_om(*_a, **_kw):
+        return cams_poll, wx, [], []
+
+    async def _fake_empty(*_a, **_kw):
+        return []
+
+    async def _fake_far_waqi(*_a, **_kw):
+        return far_station
+
+    async def _cache_miss(*_a, **_kw):
+        return None
+
+    async def _cache_noop(*_a, **_kw):
+        return None
+
+    async def _run_agg():
+        with patch.object(aggregator, "CIRCUITS", aggregator.CIRCUITS), patch.object(
+            aggregator, "cache_get", side_effect=_cache_miss
+        ), patch.object(aggregator, "cache_set", side_effect=_cache_noop), patch.object(
+            aggregator, "fetch_open_meteo_context", side_effect=_fake_om
+        ), patch.object(
+            aggregator, "fetch_cpcb_ogd_stations", side_effect=_fake_empty
+        ), patch.object(
+            aggregator, "fetch_openaq_nearby_stations", side_effect=_fake_empty
+        ), patch.object(
+            aggregator, "fetch_waqi_station", side_effect=_fake_far_waqi
+        ), patch.object(
+            aggregator, "fetch_waqi_regional_bounds", side_effect=_fake_empty
+        ):
+            return await aggregator.get_air_quality_by_coords(12.9716, 77.5946, name="Bengaluru", force_refresh=True)
+
+    ov = asyncio.run(_run_agg())
+    assert ov.source_tier == DataSourceTier.CAMS_MODEL
+    assert ov.station.provider == "Open-Meteo CAMS Model"
+    assert ov.latitude == 12.9716 and ov.longitude == 77.5946
+    assert ov.pollutants.pm25 == 18.5
+    assert all(s.station_name != "Far Delhi Station" for s in ov.nearby_stations)
+    assert any("Excluded out-of-area station" in fl for fl in ov.validation_flags)
+
+
+def test_geocode_caches_non_empty_results():
+    from fastapi.testclient import TestClient
+
+    calls = 0
+    mem_cache: dict[str, object] = {}
+
+    class _FakeGeoResp:
+        status_code = 200
+
+        def json(self):
+            return [{"display_name": "Nagpur, Maharashtra, India", "name": "Nagpur", "lat": "21.1458", "lon": "79.0882"}]
+
+    class _FakeGeoClient:
+        async def get(self, *_a, **_kw):
+            nonlocal calls
+            calls += 1
+            return _FakeGeoResp()
+
+    async def _cget(k):
+        return mem_cache.get(k)
+
+    async def _cset(k, v, ttl=3600):
+        mem_cache[k] = v
+
+    client = TestClient(main_mod.app)
+    with patch("app.http_pool.get_http_client", return_value=_FakeGeoClient()), patch.object(
+        main_mod, "cache_get", side_effect=_cget
+    ), patch.object(main_mod, "cache_set", side_effect=_cset):
+        r1 = client.get("/api/geocode", params={"q": "Nagpur"})
+        r2 = client.get("/api/geocode", params={"q": "  nagpur  "})
+
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()[0]["lat"] == 21.1458
+    assert r2.json()[0]["lon"] == 79.0882
+    assert calls == 1

@@ -230,7 +230,7 @@ async def fetch_openaq_nearby_stations(
             candidates.append((dist, loc, sensor_map))
 
     candidates.sort(key=lambda item: item[0])
-    top_candidates = candidates[:8]
+    top_candidates = candidates[:4]
     latest_responses = await asyncio.gather(
         *(client.get(f"https://api.openaq.org/v3/locations/{loc['id']}/latest", headers=headers) for _, loc, _ in top_candidates),
         return_exceptions=True,
@@ -316,11 +316,19 @@ async def fetch_openaq_nearby_stations(
         stations_out.append((station, cleaned, latest_ts, freshness, age_min, flags))
         station_best_meta[out_idx] = best_per_key
 
-        # Queue CPCB-compliant rolling averages (24h PM/NO2/SO2/NH3, 8h CO/O3) for top 3 fresh stations
-        if out_idx < 3:
-            for p_key, (p_ts, _conv, _raw_v, sid, units, method_str) in best_per_key.items():
-                if method_str != "unverified_unit":
-                    active_rolling_sensors.append((out_idx, sid, p_key, units, p_ts))
+    # Queue CPCB-compliant rolling averages ONLY for the winning local station (reduces OpenAQ burst calls ~4x)
+    if stations_out:
+        ranked_indices = sorted(
+            range(len(stations_out)),
+            key=lambda idx: (
+                0 if stations_out[idx][3] == FreshnessStatus.LIVE else 1,
+                stations_out[idx][0].distance_km if stations_out[idx][0].distance_km is not None else 999.0,
+            ),
+        )
+        win_idx = ranked_indices[0]
+        for p_key, (p_ts, _conv, _raw_v, sid, units, method_str) in station_best_meta[win_idx].items():
+            if method_str != "unverified_unit":
+                active_rolling_sensors.append((win_idx, sid, p_key, units, p_ts))
 
     # Fetch rolling averages concurrently so official CPCB NAQI uses true 24h & 8h windows
     if active_rolling_sensors:
