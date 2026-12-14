@@ -108,6 +108,117 @@ INDIA_HIERARCHY: Dict[str, dict] = {
 }
 
 
+async def _open_meteo_geocode(query: str, count: int = 5, state_hint: str = "") -> List[Dict[str, object]]:
+    """Query Open-Meteo's fast, cloud-friendly Geocoding API for Indian places."""
+    q_clean = (query or "").strip()
+    if len(q_clean) < 2 or q_clean.isdigit():
+        return []
+    client = get_http_client()
+    try:
+        resp = await client.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": q_clean, "count": max(1, min(count, 10)), "language": "en", "format": "json", "countryCode": "IN"},
+            timeout=4.0,
+        )
+        if resp.status_code != 200:
+            return []
+        raw_hits = resp.json().get("results") or []
+    except Exception:
+        return []
+
+    if state_hint:
+        sh = state_hint.strip().lower()
+        hinted = [h for h in raw_hits if sh in str(h.get("admin1") or "").lower()]
+        if hinted:
+            raw_hits = hinted
+
+    out: List[Dict[str, object]] = []
+    for item in raw_hits[:count]:
+        lat = item.get("latitude")
+        lon = item.get("longitude")
+        if lat is None or lon is None:
+            continue
+        name = str(item.get("name") or q_clean)
+        parts = [name]
+        for k in ("admin2", "admin1", "country"):
+            v = item.get(k)
+            if v and str(v) not in parts:
+                parts.append(str(v))
+        out.append({
+            "display_name": ", ".join(parts),
+            "name": name,
+            "lat": float(lat),
+            "lon": float(lon),
+        })
+    return out
+
+
+async def search_india_locations(q: str, limit: int = 5) -> List[Dict[str, object]]:
+    """Search Indian localities with cache, Open-Meteo Geocoding, curated presets, and Nominatim fallback."""
+    q_norm = " ".join(q.strip().lower().split())
+    cache_key = f"geo:search:v2:{q_norm}"
+    cached = await cache_get(cache_key)
+    if cached:
+        try:
+            parsed = json.loads(cached)
+            if isinstance(parsed, list) and parsed:
+                return parsed[:limit]
+        except Exception:
+            pass
+
+    results: List[Dict[str, object]] = []
+    seen_coords: set[tuple[float, float]] = set()
+
+    def _add(item: Dict[str, object]) -> None:
+        key = (round(float(item["lat"]), 3), round(float(item["lon"]), 3))
+        if key not in seen_coords and len(results) < limit:
+            seen_coords.add(key)
+            results.append(item)
+
+    # 1. Exact/substring hits from curated Indian hierarchy
+    for state_name, districts in INDIA_HIERARCHY.get("India", {}).items():
+        for dist_name, talukas in districts.items():
+            for taluka_name, areas in talukas.items():
+                for entry in areas:
+                    haystack = f"{entry['area']} {taluka_name} {dist_name} {state_name} {entry['pincode']}".lower()
+                    if q_norm in haystack:
+                        _add({
+                            "display_name": f"{entry['area']}, {taluka_name}, {dist_name}, {state_name}, India",
+                            "name": entry["area"],
+                            "lat": float(entry["lat"]),
+                            "lon": float(entry["lon"]),
+                        })
+
+    # 2. Fast cloud-safe Open-Meteo Geocoding API
+    for hit in await _open_meteo_geocode(q, count=limit):
+        _add(hit)
+
+    # 3. OSM Nominatim fallback for hyper-local street/suburb queries
+    if not results:
+        client = get_http_client()
+        try:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": f"{q}, India", "format": "jsonv2", "limit": limit, "addressdetails": 1},
+                headers={"User-Agent": "UrbanAirQualityAssistant/1.2"},
+                timeout=3.0,
+            )
+            if resp.status_code == 200:
+                for item in resp.json():
+                    _add({
+                        "display_name": item.get("display_name", q),
+                        "name": item.get("name") or q,
+                        "lat": float(item["lat"]),
+                        "lon": float(item["lon"]),
+                    })
+        except Exception:
+            pass
+
+    if results:
+        await cache_set(cache_key, json.dumps(results), ttl_seconds=3600)
+    return results
+
+
 async def geocode_hierarchical_location(
     area: str,
     taluka: str = "",
@@ -116,7 +227,7 @@ async def geocode_hierarchical_location(
     pincode: str = "",
     country: str = "India",
 ) -> Optional[tuple[float, float]]:
-    """Geocode a Country->State->District->Taluka->Area->Pincode query via OSM Nominatim."""
+    """Geocode a Country->State->District->Taluka->Area->Pincode query via Nominatim + Open-Meteo fallback."""
     query_parts = [p for p in (area, taluka, district, state, pincode, country) if p and p != "NA"]
     q_str = ", ".join(query_parts)
     cache_key = f"geo:hier:{q_str.lower()}"
@@ -126,14 +237,14 @@ async def geocode_hierarchical_location(
         return float(data["lat"]), float(data["lon"])
 
     client = get_http_client()
-    # Try structured/specific query first, then pincode+country fallback
+    # Try structured/specific Nominatim query first, then pincode+country fallback
     for attempt_q in (q_str, f"{pincode}, {district}, {state}, {country}" if pincode else q_str):
         try:
             resp = await client.get(
                 "https://nominatim.openstreetmap.org/search",
                 params={"q": attempt_q, "format": "jsonv2", "limit": 1},
                 headers={"User-Agent": "UrbanAirQualityAssistant/1.2"},
-                timeout=4.0,
+                timeout=3.0,
             )
             if resp.status_code == 200 and resp.json():
                 hit = resp.json()[0]
@@ -142,6 +253,14 @@ async def geocode_hierarchical_location(
                 return lat, lon
         except Exception:
             continue
+
+    # Cloud fallback: Open-Meteo Geocoding by area -> taluka -> district
+    for candidate in (area, taluka, district):
+        hits = await _open_meteo_geocode(candidate, count=2, state_hint=state)
+        if hits:
+            lat, lon = float(hits[0]["lat"]), float(hits[0]["lon"])
+            await cache_set(cache_key, json.dumps({"lat": lat, "lon": lon}), ttl_seconds=86400)
+            return lat, lon
     return None
 
 
@@ -205,5 +324,5 @@ async def lookup_india_pincode(pincode: str) -> Dict[str, object]:
         "lon": coords[1] if coords else None,
         "areas": areas,
     }
-    await cache_set(cache_key, json.dumps(payload), ttl_seconds=86400)
+    await cache_set(cache_key, json.dumps(payload), ttl_seconds=86400 if coords else 300)
     return payload

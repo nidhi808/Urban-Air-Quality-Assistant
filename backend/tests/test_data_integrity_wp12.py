@@ -720,38 +720,40 @@ def test_distant_waqi_and_cpcb_stations_rejected_over_50km_and_cams_fallback_use
     assert any("Excluded out-of-area station" in fl for fl in ov.validation_flags)
 
 
-def test_geocode_caches_non_empty_results():
+def test_geocode_uses_open_meteo_fallback_and_real_cache():
+    import app.location_hierarchy as lh_mod
     from fastapi.testclient import TestClient
 
-    calls = 0
-    mem_cache: dict[str, object] = {}
+    om_calls = 0
 
     class _FakeGeoResp:
-        status_code = 200
+        def __init__(self, status_code, body=None):
+            self.status_code = status_code
+            self._body = body or {}
 
         def json(self):
-            return [{"display_name": "Nagpur, Maharashtra, India", "name": "Nagpur", "lat": "21.1458", "lon": "79.0882"}]
+            return self._body
 
     class _FakeGeoClient:
-        async def get(self, *_a, **_kw):
-            nonlocal calls
-            calls += 1
-            return _FakeGeoResp()
-
-    async def _cget(k):
-        return mem_cache.get(k)
-
-    async def _cset(k, v, ttl=3600):
-        mem_cache[k] = v
+        async def get(self, url, **_kwargs):
+            nonlocal om_calls
+            if "open-meteo" in url:
+                om_calls += 1
+                return _FakeGeoResp(
+                    200,
+                    {"results": [{"name": "Nagpur", "admin2": "Nagpur", "admin1": "Maharashtra", "country": "India", "latitude": 21.1463, "longitude": 79.0849}]},
+                )
+            # Simulate Nominatim timeout on cloud VM
+            raise TimeoutError("nominatim blocked")
 
     client = TestClient(main_mod.app)
-    with patch("app.http_pool.get_http_client", return_value=_FakeGeoClient()), patch.object(
-        main_mod, "cache_get", side_effect=_cget
-    ), patch.object(main_mod, "cache_set", side_effect=_cset):
-        r1 = client.get("/api/geocode", params={"q": "Nagpur"})
-        r2 = client.get("/api/geocode", params={"q": "  nagpur  "})
+    with patch.object(lh_mod, "get_http_client", return_value=_FakeGeoClient()):
+        r1 = client.get("/api/geocode", params={"q": "NagpurTestCity"})
+        r2 = client.get("/api/geocode", params={"q": "  nagpurtestcity  "})
+        hier_coords = asyncio.run(lh_mod.geocode_hierarchical_location("Mumbai GPO", district="Mumbai", state="Maharashtra", pincode="400001"))
 
     assert r1.status_code == 200 and r2.status_code == 200
-    assert r1.json()[0]["lat"] == 21.1458
-    assert r2.json()[0]["lon"] == 79.0882
-    assert calls == 1
+    assert r1.json()[0]["lat"] == 21.1463
+    assert r2.json()[0]["lon"] == 79.0849
+    assert om_calls == 2  # Once for /api/geocode (second query hit real cache!), once for hier_coords fallback
+    assert hier_coords == (21.1463, 79.0849)

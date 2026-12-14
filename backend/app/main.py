@@ -44,7 +44,7 @@ from app.auth import (
     verify_csrf_header,
     verify_google_id_token,
 )
-from app.cache import cache_get, cache_set, cache_status, close_redis
+from app.cache import cache_status, close_redis
 from app.circuit_breaker import CIRCUITS
 from app.config import CITIES, ROOT_DIR, get_settings
 from app.rate_limit import check_rate_limit, extract_client_ip
@@ -733,38 +733,10 @@ async def resolve_hierarchical_location(
 
 @app.get("/api/geocode")
 async def geocode_area(q: str = Query(..., min_length=2)) -> List[Dict[str, object]]:
-    """Search any Indian locality/area using OpenStreetMap Nominatim with L1/L2 caching."""
-    q_norm = " ".join(q.strip().lower().split())
-    cache_key = f"geo:nominatim:v1:{q_norm}"
-    cached = await cache_get(cache_key)
-    if isinstance(cached, list) and cached:
-        return cached
-    try:
-        from app.http_pool import get_http_client
+    """Search any Indian locality/area using cached Open-Meteo + curated presets + Nominatim fallback."""
+    from app.location_hierarchy import search_india_locations
 
-        client = get_http_client()
-        resp = await client.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={"q": f"{q}, India", "format": "jsonv2", "limit": 5, "addressdetails": 1},
-            headers={"User-Agent": "UrbanAirQualityAssistant/1.1"},
-            timeout=4.0,
-        )
-        if resp.status_code != 200:
-            return []
-        results = [
-            {
-                "display_name": item.get("display_name", q),
-                "name": item.get("name") or q,
-                "lat": float(item["lat"]),
-                "lon": float(item["lon"]),
-            }
-            for item in resp.json()
-        ]
-        if results:
-            await cache_set(cache_key, results, ttl=3600)
-        return results
-    except Exception:
-        return []
+    return await search_india_locations(q)
 
 
 @app.get("/api/air-quality/coords", response_model=AirQualityOverview)
